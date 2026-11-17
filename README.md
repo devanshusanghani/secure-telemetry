@@ -68,7 +68,7 @@ Testing and evidence are part of each task, not later phases. Use pytest unit, i
 
 | WBS | Work package | Deliverable / demonstration |
 | --- | --- | --- |
-| 1.1 | Model and check the security policy | Build a small TLA+ state machine; run TLC on access, MFA state, enrollment, ownership transfer, and endpoint consistency before implementation. Retain the specification, finite configuration, results, and example/counterexample traces; map properties and actions to planned code and pytest cases. |
+| 1.1 | Model and check the security policy | Build terse focused TLA+ models with high-level goals; check role-based enrollee read access and the separate ownership-transfer flow. Retain finite configurations, results, and representative traces; map goals to planned code and later test scenarios. See [models/README.md](./models/README.md). |
 | 1.2 | Transport and storage encryption | First implementation increment after the initial model checks. Test, implement, and trace authenticated TLS for device/server access, uploads, and administration; reject plaintext and invalid certificates. Encrypt persisted telemetry, buffers, and backups with separate keys; test keyless decryption failure and inspect captures/logs for disclosure. |
 | 1.3 | Boundary and access policy | Refine the model into an architecture figure, short threat model, and stakeholder access matrix for device live/stored and daily-server stored endpoints. Map per-asset/endpoint rights to deny-by-default enforcement and model-derived tests. |
 | 1.4 | Access levels | Use checked grant/read/revoke rules to test, implement, and trace scopes by asset, endpoint, live/stored mode, signal set, and ownership period. Demonstrate independent recipients and revocation, plus anonymous/wrong-role/cross-asset and alternate-copy denial. Manufacturers have no implicit access. |
@@ -91,12 +91,12 @@ Proposed transfer default: previous grants do not survive transfer; the successo
 
 ## Model First: TLA+ and TLC
 
-Model principals, assets, a configurable set of live/stored endpoints, current owner, enrollment authorization, scoped grants, MFA session/freshness, pending transfer, and ownership version. Actions include enroll, authenticate, read, grant, revoke, offer, and accept transfer, plus expiry/cancellation and endpoint disconnection. Production endpoint count remains unspecified; TLC explores documented small finite configurations.
+Use a terse set of focused models rather than one monolithic state machine. Each model covers only the state needed for its policy goal; safety and liveness properties express those high-level goals rather than testing every transition individually. Production endpoint count remains unspecified; TLC explores documented small finite configurations. The initial focused models, bounded configurations, assumptions, and future test mapping are in [models/README.md](./models/README.md).
 
 Check these safety properties before implementing their corresponding operations:
 
 - An enrolled asset has exactly one owner; initial enrollment requires a valid, unused asset-bound authorization and fresh MFA.
-- Data release requires verified MFA plus current asset/endpoint/mode/signal/period rights; device live/stored paths and server copies cannot bypass policy or use stale ownership authority.
+- Only enrollees may read; their assigned roles restrict reads to the roles' permitted data subsets.
 - Only the current owner can change grants or initiate transfer; only the named eligible recipient with fresh MFA can accept.
 - Transfer changes owner and invalidates old grants atomically; stale offers, sessions, and concurrent requests cannot restore old authority.
 

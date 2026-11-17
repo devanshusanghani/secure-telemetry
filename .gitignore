@@ -218,3 +218,10 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# TLA+ / TLC generated artifacts
+models/states/
+models/*_trace_*.tlc
+models/*.class
+models/*.out
+models/*.dump
