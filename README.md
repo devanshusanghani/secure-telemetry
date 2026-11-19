@@ -49,6 +49,7 @@ Build a confidential telemetry system supporting a plurality of live and/or stor
 - Inventory the available endpoints and their supported live/stored access modes, including the server's stored path. Test endpoint-specific rights without allowing a server copy, alternate endpoint, or stale device policy to bypass restrictions; fail closed when current authorization cannot be established.
 - A telemetry endpoint may communicate over a wireless or radio link. Treat that link as untrusted: require authenticated encryption and replay protection appropriate to the transport, with the same human MFA and owner-controlled rights as wired access; radio range or link-layer security alone does not establish authorization. Actual radio hardware is not assumed to be available for the prototype.
 - Each asset has one current owner and multiple possible data recipients. Owners, not just manufacturers, control access roles. Initial legal entitlement is externally established; the prototype must still enforce ownership enrollment and transfer.
+- The assignment installation provides an encrypted database at rest. The deliverable is a SQLite database; the deployed database encryption mechanism must cover database pages and all journal/WAL, temporary, and backup copies, with keys managed separately from TLS credentials.
 - Demonstrate the owner, maintenance provider, manufacturer, and successor as distinct test accounts. Derive their reader scopes from the actual available signals; use a separate logical asset fixture for cross-asset denial tests if only one physical asset is available.
 - Confirm server access, ports, TLS, capture permissions, and the supplied conformance contract early. Use maintained identity and cryptography libraries, approved lab sensor data, and no committed secrets.
 - Trusted runtimes and key administrators are outside the confidentiality threat boundary; encryption does not protect against a compromised runtime or revoke downloaded copies.
@@ -92,6 +93,73 @@ Proposed transfer default: previous grants do not survive transfer; the successo
 ## Model First: TLA+ and TLC
 
 Use a terse set of focused models rather than one monolithic state machine. Each model covers only the state needed for its policy goal; safety and liveness properties express those high-level goals rather than testing every transition individually. Production endpoint count remains unspecified; TLC explores documented small finite configurations. The initial focused models, bounded configurations, assumptions, and future test mapping are in [models/README.md](./models/README.md).
+
+## WBS 1.2: Local transport and storage prototype
+
+The initial Python increment is a local, framework-free prototype, not a lab
+deployment. It uses TLS 1.2 or newer with mutual certificate authentication for
+all HTTP routes. `POST /telemetry` stores a bounded payload, and
+`GET /telemetry` returns it; `/health` and `/admin/health` are also exposed only
+inside the TLS boundary. Each upload is retained as a separate sample in a
+standard SQLite database file, with its payload encrypted using AES-256-GCM.
+The database is a SQLite file; payloads remain ciphertext in the database, and
+TLS private-key material and the storage key must be supplied separately.
+
+Install the maintained cryptography dependency and run the focused tests from
+the repository root:
+
+```powershell
+python -m pip install -r requirements-dev.txt
+python -m pytest -q
+```
+
+Run the prototype by supplying certificate paths and a 32-byte random storage
+key file explicitly:
+
+```powershell
+python -m secure_telemetry `
+  --tls-certificate C:\secure-telemetry\server-cert.pem `
+  --tls-private-key C:\secure-telemetry\server-key.pem `
+  --client-ca C:\secure-telemetry\client-ca.pem `
+  --storage-file C:\secure-telemetry\telemetry.sqlite3 `
+  --storage-key C:\secure-telemetry\telemetry-key.bin
+```
+
+The default bind address is loopback (`127.0.0.1`). Do not expose it on a
+network until the deployment boundary and authorization behavior are reviewed.
+Provision certificates and key files through an approved local secret
+provisioning process, keep private keys outside the repository, and restrict
+their filesystem access. The service fails startup if required certificate or
+key material is missing or invalid; it has no plaintext or default-key mode.
+At installation, use a database encryption mechanism compatible with the
+SQLite adapter (such as SQLCipher) or a documented trusted storage mechanism
+that encrypts the complete SQLite backing store. The standard-library SQLite
+engine used by this prototype does not encrypt database pages by itself.
+Application-level encryption protects telemetry payloads here, but SQLite
+schema and envelope metadata remain visible.
+
+Tests create an ephemeral CA and trusted/untrusted server and client
+certificates under per-test temporary directories, then inject their paths
+through the service configuration. Storage keys are freshly generated test
+values in the same temporary directories. Test private keys and data are
+removed at test cleanup; no credentials or certificate fixtures are checked
+in. The tests cover TLS round trips, plaintext rejection, untrusted peer
+certificates, SQLite database creation, ciphertext non-disclosure, and
+missing/wrong storage keys. They also check tamper detection and reject using
+the TLS private-key file as the storage key.
+
+This increment protects retained telemetry samples in a SQLite database.
+Reads return the most recently stored sample; retention policy, J1939
+decoding, and signal-level indexing are not yet implemented. It does not
+implement MFA, user/role authorization, publisher identity
+mapping, lab device access, or production key rotation. The assignment assumes
+the installed database is encrypted at rest; the local prototype's ordinary
+SQLite file is not itself page-encrypted, so it must not be presented as proof
+of full-database encryption. No buffer or backup pipeline exists in this
+prototype; production must protect those paths and all database journals,
+temporary files, and backups. Passing tests do not establish that a future lab
+deployment has equivalent TLS termination, encrypted database configuration,
+certificate provisioning, backup protection, or access controls.
 
 Check these safety properties before implementing their corresponding operations:
 
