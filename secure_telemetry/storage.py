@@ -1,5 +1,7 @@
 import json
+import math
 import os
+import re
 import sqlite3
 import struct
 from collections.abc import Collection, Iterator, Sequence
@@ -108,9 +110,25 @@ def aad_for(asset_id: str, epoch: int, signal: str, seq: int, capture_ts: float)
     """Return the associated data binding a sample to its row identity.
 
     The same string is used for sealing and opening, so any change to one of
-    the five fields makes AES-GCM authentication fail.
+    the five fields makes AES-GCM authentication fail. Identifiers are
+    restricted to ``[A-Za-z0-9_.-]{1,64}`` so the ``|`` separator is
+    unambiguous (an ID containing ``|`` could otherwise shift fields), and the
+    numeric fields must be real ints / a finite float so the text form is
+    canonical.
     """
+    for name, ident in (("asset_id", asset_id), ("signal", signal)):
+        if not isinstance(ident, str) or not _IDENT.fullmatch(ident):
+            raise ValueError(f"{name} must match [A-Za-z0-9_.-]{{1,64}}")
+    for name, number in (("epoch", epoch), ("seq", seq)):
+        if type(number) is not int:
+            raise TypeError(f"{name} must be an int")
+    capture_ts = float(capture_ts)
+    if not math.isfinite(capture_ts):
+        raise ValueError("capture_ts must be finite")
     return f"{asset_id}|{epoch}|{signal}|{seq}|{capture_ts:.6f}".encode()
+
+
+_IDENT = re.compile(r"[A-Za-z0-9_.-]{1,64}")
 
 
 class SampleCipher:
@@ -183,8 +201,9 @@ def load_samples(
     signals: Collection[str],
     since: float,
     until: float,
+    limit: int = 10_000,
 ) -> list[Sample]:
-    """Return the samples for the given identity and window, oldest first."""
+    """Return at most ``limit`` samples for the identity and window, oldest first."""
     if not signals:
         return []
     wanted = set(signals)
@@ -195,8 +214,9 @@ def load_samples(
         WHERE asset_id = ? AND epoch = ?
           AND capture_ts >= ? AND capture_ts <= ? AND signal IN (SELECT value FROM json_each(?))
         ORDER BY capture_ts
+        LIMIT ?
         """,
-        (asset_id, epoch, since, until, json.dumps(sorted(wanted))),
+        (asset_id, epoch, since, until, json.dumps(sorted(wanted)), limit),
     ).fetchall()
     return [
         Sample(row[0], row[1], row[2], row[3], row[4], cipher.open(SampleRow(*row)))
@@ -210,21 +230,28 @@ def latest_samples(
     asset_id: str,
     epoch: int,
     signals: Collection[str],
+    now: float,
+    max_age: float = 10.0,
 ) -> dict[str, Sample]:
-    """Return the newest sample per signal for the given identity."""
-    if not signals:
-        return {}
-    rows = conn.execute(
-        """
-        SELECT asset_id, epoch, signal, seq, capture_ts, envelope
-        FROM samples
-        WHERE asset_id = ? AND epoch = ? AND signal IN (SELECT value FROM json_each(?))
-        ORDER BY capture_ts
-        """,
-        (asset_id, epoch, json.dumps(sorted(signals))),
-    ).fetchall()
+    """Newest sample per signal captured within ``max_age`` seconds of ``now``.
+
+    Only one row per signal is decrypted, so the cost does not grow with the
+    amount of stored history (live mode, spec §5.8).
+    """
     latest: dict[str, Sample] = {}
-    for row in rows:
-        sample = Sample(row[0], row[1], row[2], row[3], row[4], cipher.open(SampleRow(*row)))
-        latest[row[2]] = sample
+    for signal in sorted(set(signals)):
+        row = conn.execute(
+            """
+            SELECT asset_id, epoch, signal, seq, capture_ts, envelope
+            FROM samples
+            WHERE asset_id = ? AND epoch = ? AND signal = ? AND capture_ts >= ?
+            ORDER BY capture_ts DESC, id DESC
+            LIMIT 1
+            """,
+            (asset_id, epoch, signal, now - max_age),
+        ).fetchone()
+        if row is not None:
+            latest[signal] = Sample(
+                row[0], row[1], row[2], row[3], row[4], cipher.open(SampleRow(*row))
+            )
     return latest

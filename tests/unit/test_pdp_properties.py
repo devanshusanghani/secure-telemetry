@@ -14,7 +14,7 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from secure_telemetry.model import Action, AssetState, GrantView, Mode, Subject
+from secure_telemetry.model import Action, AssetState, GrantView, Mode, OfferView, Subject
 from secure_telemetry.pdp import decide
 
 USERS = (1, 2, 3)
@@ -28,7 +28,7 @@ class World:
     owner: dict[str, int | None] = field(default_factory=lambda: dict.fromkeys(ASSETS))
     epoch: dict[str, int] = field(default_factory=lambda: dict.fromkeys(ASSETS, 0))
     grants: dict[str, list[GrantView]] = field(default_factory=lambda: {a: [] for a in ASSETS})
-    pending: dict[str, int | None] = field(default_factory=lambda: dict.fromkeys(ASSETS))
+    pending: dict[str, OfferView | None] = field(default_factory=lambda: dict.fromkeys(ASSETS))
     retired: list[tuple[str, GrantView]] = field(default_factory=list)
 
     def state(self, asset: str) -> AssetState:
@@ -87,12 +87,12 @@ def test_random_histories_hold_invariants(ops: list[tuple]) -> None:  # type: ig
         if kind == "enroll" and ask(Action.ENROLL):
             w.owner[asset], w.epoch[asset] = uid, 1
         elif kind == "grant" and ask(Action.GRANT):
-            g = GrantView(step[4], step[5], step[6], w.now - 1, w.now + 1_000, w.epoch[asset])
+            g = GrantView(asset, step[4], step[5], step[6], w.now - 1, w.now + 1_000, w.epoch[asset])
             w.grants[asset].append(g)
         elif kind == "revoke" and w.grants[asset] and ask(Action.REVOKE):
             w.grants[asset].pop(0)
         elif kind == "offer" and w.pending[asset] is None and ask(Action.OFFER):
-            w.pending[asset] = step[4]
+            w.pending[asset] = OfferView(asset, uid, step[4], w.epoch[asset], w.now + 500, "pending")
         elif kind == "cancel" and ask(Action.CANCEL):
             w.pending[asset] = None
         elif kind == "takeover":
@@ -101,12 +101,13 @@ def test_random_histories_hold_invariants(ops: list[tuple]) -> None:  # type: ig
             # ownership.accept_transfer; the attacker cannot choose it.
             if uid != w.owner[asset] and ask(Action.OFFER):
                 raise AssertionError("non-owner was allowed to create a transfer offer")
-            if w.pending[asset] is not None and uid != w.pending[asset]:
-                assert not ask(Action.ACCEPT, transfer_to=w.pending[asset]), "accept by someone not named"
+            pend = w.pending[asset]
+            if pend is not None and uid != pend.to_id:
+                assert not ask(Action.ACCEPT, offer=pend), "accept by someone not named"
         elif kind == "accept":
-            target = w.pending[asset]
-            if target is not None and ask(Action.ACCEPT, transfer_to=target):
-                assert uid == target, "accept by someone not named"
+            pend = w.pending[asset]
+            if ask(Action.ACCEPT, offer=pend):
+                assert pend is not None and uid == pend.to_id, "accept by someone not named"
                 w.retired += [(asset, g) for g in w.grants[asset]]
                 w.owner[asset], w.epoch[asset] = uid, w.epoch[asset] + 1
                 w.grants[asset], w.pending[asset] = [], None
@@ -136,3 +137,9 @@ def test_random_histories_hold_invariants(ops: list[tuple]) -> None:  # type: ig
                     d = decide(Subject("person", g.grantee_id, None, w.now), act,
                                w.state(a), [g], w.now, signal=sig)
                     assert not d.allow, f"stale grant {g} still authorizes {act} {sig}"
+        # A cancelled offer can never be accepted (replay of an old offer).
+        for a in ASSETS:
+            if w.owner[a] is not None:
+                ghost = OfferView(a, w.owner[a], 2, w.epoch[a], w.now + 10, "cancelled")
+                d = decide(Subject("person", 2, None, w.now), Action.ACCEPT, w.state(a), [], w.now, offer=ghost)
+                assert not d.allow, "cancelled offer accepted"

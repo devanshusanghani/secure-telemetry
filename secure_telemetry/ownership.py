@@ -15,7 +15,15 @@ import sqlite3
 from collections.abc import Collection
 from typing import Any
 
-from secure_telemetry.model import Action, AssetState, Decision, GrantView, Mode, Subject
+from secure_telemetry.model import (
+    Action,
+    AssetState,
+    Decision,
+    GrantView,
+    Mode,
+    OfferView,
+    Subject,
+)
 from secure_telemetry.pdp import decide
 
 ENROLL_CODE_SECONDS = 86_400.0
@@ -94,6 +102,7 @@ def _grants_for(conn: sqlite3.Connection, asset_id: str, user_id: int | None) ->
     ).fetchall()
     return [
         GrantView(
+            asset_id,
             int(r[0]),
             frozenset(json.loads(r[1])),
             frozenset(Mode(m) for m in json.loads(r[2])),
@@ -118,10 +127,10 @@ def _check(
     action: Action,
     asset: AssetState | None,
     now: float,
-    transfer_to: int | None = None,
+    offer: OfferView | None = None,
 ) -> Decision:
     grants = _grants_for(conn, asset.id, subject.user_id) if asset else []
-    return decide(subject, action, asset, grants, now, transfer_to=transfer_to)
+    return decide(subject, action, asset, grants, now, offer=offer)
 
 
 def load_decision_inputs(
@@ -146,12 +155,10 @@ def register_asset(conn: sqlite3.Connection, admin: Subject, asset_id: str, now:
     Returns a one-time enrollment code; only its hash is stored. An admin can
     never touch an asset that already has an owner (Kia lesson).
     """
-    d = decide(admin, Action.ADMIN, None, [], now)
     existing = _asset(conn, asset_id)
+    d = decide(admin, Action.ADMIN, existing, [], now)
     if not d.allow:
         raise _refuse(conn, admin, Action.ADMIN, asset_id, d.reason, now)
-    if existing is not None and existing.owner_id is not None:
-        raise _refuse(conn, admin, Action.ADMIN, asset_id, "already_enrolled", now)
     code = secrets.token_urlsafe(16)  # 128 bits
     conn.execute(
         "INSERT INTO assets(id, owner_id, epoch, enroll_code_hash, enroll_expires) "
@@ -301,8 +308,8 @@ def accept_transfer(conn: sqlite3.Connection, buyer: Subject, transfer_id: int, 
         asset = _asset(conn, str(t[0])) if t else None
         if t is None or asset is None:
             raise _refuse(conn, buyer, Action.ACCEPT, None, "not_named_buyer", now)
-        live = t[4] == "pending" and now <= float(t[5]) and int(t[3]) == asset.epoch
-        d = _check(conn, buyer, Action.ACCEPT, asset, now, transfer_to=int(t[2]) if live else None)
+        stored = OfferView(str(t[0]), int(t[1]), int(t[2]), int(t[3]), float(t[5]), str(t[4]))
+        d = _check(conn, buyer, Action.ACCEPT, asset, now, offer=stored)
         if not d.allow:
             raise _refuse(conn, buyer, Action.ACCEPT, asset.id, d.reason, now)
         new_epoch = asset.epoch + 1

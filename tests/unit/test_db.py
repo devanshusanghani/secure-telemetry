@@ -186,7 +186,122 @@ def test_sample_roundtrip(tmp_path: Path, db_key: Path, row_key: Path) -> None:
         expected = sorted(samples, key=lambda s: s.capture_ts)
         assert loaded == expected
 
-        latest = latest_samples(conn, cipher, "A-ENG-45", 0, {"S1", "S2"})
+        latest = latest_samples(conn, cipher, "A-ENG-45", 0, {"S1", "S2"}, now=1001.0)
         assert latest == {"S1": samples[1], "S2": samples[2]}
     finally:
         conn.close()
+
+
+# --- Fable review batch 1, items 11, 22, 23 -------------------------------
+
+
+def test_wal_mode_and_memory_temp_store(tmp_path: Path, db_key: Path) -> None:
+    conn = connect(tmp_path / "t.db", db_key)
+    assert conn.execute("PRAGMA journal_mode").fetchone()[0].lower() == "wal"
+    assert conn.execute("PRAGMA temp_store").fetchone()[0] == 2
+    conn.close()
+
+
+def test_wal_file_is_ciphertext_while_open(tmp_path: Path, db_key: Path) -> None:
+    path = tmp_path / "t.db"
+    conn = connect(path, db_key)
+    _insert_user(conn, PLAINTEXT_MARKER)
+    wal = Path(str(path) + "-wal")
+    assert wal.exists()
+    assert PLAINTEXT_MARKER.encode() not in wal.read_bytes()
+    conn.close()
+
+
+def test_wrong_key_error_has_no_key_material(tmp_path: Path, db_key: Path, capfd) -> None:
+    path = tmp_path / "t.db"
+    connect(path, db_key).close()
+    wrong = _write_key(tmp_path / "wrong.bin")
+    with pytest.raises(DatabaseKeyError) as err:
+        connect(path, wrong)
+    out, errout = capfd.readouterr()
+    for key in (db_key, wrong):
+        hexkey = key.read_bytes().hex()
+        for text in (out, errout, str(err.value), repr(err.value.__cause__)):
+            assert hexkey not in text.lower()
+
+
+def test_audit_is_append_only(tmp_path: Path, db_key: Path) -> None:
+    conn = connect(tmp_path / "t.db", db_key)
+    conn.execute(
+        "INSERT INTO audit(ts, actor, action, asset_id, outcome, reason) "
+        "VALUES (1, 'a', 'grant', 'A-1', 'allow', 'ok')"
+    )
+    conn.commit()
+    for stmt in ("UPDATE audit SET outcome='deny'", "DELETE FROM audit"):
+        with pytest.raises(sqlcipher.DatabaseError):
+            conn.execute(stmt)
+        conn.rollback()
+    conn.close()
+
+
+def test_identifier_checks(tmp_path: Path, db_key: Path) -> None:
+    conn = connect(tmp_path / "t.db", db_key)
+    with pytest.raises(sqlcipher.IntegrityError):
+        conn.execute("INSERT INTO assets(id) VALUES ('A|7')")
+    conn.rollback()
+    with pytest.raises(sqlcipher.IntegrityError):
+        conn.execute(
+            "INSERT INTO sessions(token_hash, user_id, created, last_seen, mfa_at) "
+            "VALUES ('h', 1, 0, 0, NULL)"
+        )
+    conn.close()
+
+
+def test_schema_version_recorded(tmp_path: Path, db_key: Path) -> None:
+    from secure_telemetry.db import SCHEMA_VERSION
+
+    conn = connect(tmp_path / "t.db", db_key)
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
+    conn.close()
+
+
+def test_duplicate_sample_rejected(tmp_path: Path, db_key: Path, row_key: Path) -> None:
+    conn = connect(tmp_path / "t.db", db_key)
+    cipher = SampleCipher(row_key)
+    s = Sample("A-ENG-45", 1, "engine_speed", 7, 1000.5, 800.0)
+    store_samples(conn, cipher, [s])
+    with pytest.raises(sqlcipher.IntegrityError):
+        store_samples(conn, cipher, [s])
+    conn.close()
+
+
+# --- items 8, 15: canonical AAD inputs and a bounded latest() -------------
+
+
+def test_float_seq_or_epoch_rejected(row_key: Path) -> None:
+    cipher = SampleCipher(row_key)
+    with pytest.raises(TypeError):
+        cipher.seal(Sample("A-ENG-45", 1, "engine_speed", 5.0, 1000.0, 1.0))  # type: ignore[arg-type]
+    with pytest.raises(TypeError):
+        cipher.seal(Sample("A-ENG-45", 1.0, "engine_speed", 5, 1000.0, 1.0))  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        cipher.seal(Sample("A-ENG-45", 1, "engine_speed", 5, float("nan"), 1.0))
+
+
+def test_roundtrip_through_database(tmp_path: Path, db_key: Path, row_key: Path) -> None:
+    conn = connect(tmp_path / "t.db", db_key)
+    cipher = SampleCipher(row_key)
+    s = Sample("A-ENG-45", 1, "engine_speed", 1764187200000, 1764187200.123456, 812.5)
+    store_samples(conn, cipher, [s])
+    assert load_samples(conn, cipher, "A-ENG-45", 1, {"engine_speed"}, 0, 2e9) == [s]
+    conn.close()
+
+
+def test_latest_only_returns_recent_samples(tmp_path: Path, db_key: Path, row_key: Path) -> None:
+    conn = connect(tmp_path / "t.db", db_key)
+    cipher = SampleCipher(row_key)
+    store_samples(conn, cipher, [
+        Sample("A-ENG-45", 1, "engine_speed", 1, 100.0, 700.0),
+        Sample("A-ENG-45", 1, "coolant_temp", 2, 195.0, 80.0),
+        Sample("A-ENG-45", 1, "engine_speed", 3, 199.0, 750.0),
+    ])
+    latest = latest_samples(conn, cipher, "A-ENG-45", 1, {"engine_speed", "coolant_temp"}, now=200.0)
+    assert {k: v.value for k, v in latest.items()} == {"engine_speed": 750.0, "coolant_temp": 80.0}
+    stale = latest_samples(conn, cipher, "A-ENG-45", 1, {"engine_speed"}, now=500.0)
+    assert stale == {}
+    conn.close()

@@ -137,3 +137,54 @@ def test_windows_skips_permission_check_with_warning(pki, caplog) -> None:
     with caplog.at_level(logging.WARNING):
         check_key_files({"tls_private_key": pki.server_key, "db_key": pki.client_key})
     assert any(record.levelno == logging.WARNING for record in caplog.records)
+
+
+# --- Fable review batch 1, item 10: the client side of "TLS 1.3 only" -----
+
+
+def _plain_server(pki, *, max_tls12: bool = False) -> "_OneShotServer":
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.load_cert_chain(str(pki.server_cert), str(pki.server_key))
+    if max_tls12:
+        ctx.maximum_version = ssl.TLSVersion.TLSv1_2
+    return _OneShotServer(ctx)
+
+
+def test_client_refuses_tls12_only_server(pki) -> None:
+    with _plain_server(pki, max_tls12=True) as server:
+        client = client_context(pki.ca_cert)
+        with socket.create_connection(("127.0.0.1", server.port), timeout=TIMEOUT) as raw, \
+                pytest.raises(ssl.SSLError):
+            client.wrap_socket(raw, server_hostname="localhost")
+
+
+def test_client_refuses_server_from_untrusted_ca(pki) -> None:
+    with _plain_server(pki) as server:
+        client = client_context(pki.other_ca_cert)
+        with socket.create_connection(("127.0.0.1", server.port), timeout=TIMEOUT) as raw, \
+                pytest.raises(ssl.SSLCertVerificationError):
+            client.wrap_socket(raw, server_hostname="localhost")
+
+
+def test_client_refuses_wrong_hostname(pki) -> None:
+    with _plain_server(pki) as server:
+        client = client_context(pki.ca_cert)
+        with socket.create_connection(("127.0.0.1", server.port), timeout=TIMEOUT) as raw, \
+                pytest.raises(ssl.SSLCertVerificationError):
+            client.wrap_socket(raw, server_hostname="wrong.example")
+
+
+def test_contexts_pin_tls13_and_verify(pki) -> None:
+    client = client_context(pki.ca_cert, pki.client_cert, pki.client_key)
+    server = server_context(pki.server_cert, pki.server_key, pki.ca_cert)
+    for ctx in (client, server):
+        assert ctx.minimum_version == ssl.TLSVersion.TLSv1_3
+        assert ctx.maximum_version == ssl.TLSVersion.TLSv1_3
+        assert ctx.verify_mode == ssl.CERT_REQUIRED
+    assert client.check_hostname is True
+    assert server.num_tickets == 0  # no session tickets on the mTLS listener
+
+
+def test_client_key_without_cert_rejected(pki) -> None:
+    with pytest.raises(ConfigError):
+        client_context(pki.ca_cert, None, pki.client_key)

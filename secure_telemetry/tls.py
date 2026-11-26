@@ -12,6 +12,12 @@ from pathlib import Path
 from secure_telemetry.config import ConfigError
 
 
+def _no_password() -> str:
+    # An encrypted key would otherwise make OpenSSL prompt on the TTY and hang
+    # a systemd service; refuse instead.
+    raise ConfigError("encrypted private keys are not supported; provision an unencrypted 0600 key")
+
+
 def server_context(cert: Path, key: Path, client_ca: Path | None) -> ssl.SSLContext:
     """Build a TLS 1.3 server context.
 
@@ -21,14 +27,15 @@ def server_context(cert: Path, key: Path, client_ca: Path | None) -> ssl.SSLCont
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.minimum_version = ssl.TLSVersion.TLSv1_3
     context.maximum_version = ssl.TLSVersion.TLSv1_3
-    if client_ca is None:
-        context.verify_mode = ssl.CERT_NONE
-    else:
-        context.load_verify_locations(cafile=str(client_ca))
-        context.verify_mode = ssl.CERT_REQUIRED
+    context.num_tickets = 0  # no resumption tickets: every connection re-authenticates
     try:
-        context.load_cert_chain(certfile=str(cert), keyfile=str(key))
-    except ssl.SSLError as error:
+        if client_ca is None:
+            context.verify_mode = ssl.CERT_NONE
+        else:
+            context.load_verify_locations(cafile=str(client_ca))
+            context.verify_mode = ssl.CERT_REQUIRED
+        context.load_cert_chain(certfile=str(cert), keyfile=str(key), password=_no_password)
+    except (ssl.SSLError, OSError) as error:
         raise ConfigError(
             "TLS certificate and private key do not match or are unreadable"
         ) from error
@@ -42,12 +49,22 @@ def client_context(
 
     A client certificate is presented when ``cert`` is given.
     """
-    context = ssl.create_default_context(cafile=str(ca))
-    context.minimum_version = ssl.TLSVersion.TLSv1_3
-    context.maximum_version = ssl.TLSVersion.TLSv1_3
-    context.check_hostname = True
-    if cert is not None:
-        context.load_cert_chain(certfile=str(cert), keyfile=None if key is None else str(key))
+    if key is not None and cert is None:
+        raise ConfigError("client key given without a client certificate")
+    try:
+        context = ssl.create_default_context(cafile=str(ca))
+        context.minimum_version = ssl.TLSVersion.TLSv1_3
+        context.maximum_version = ssl.TLSVersion.TLSv1_3
+        context.check_hostname = True
+        context.verify_mode = ssl.CERT_REQUIRED
+        if cert is not None:
+            context.load_cert_chain(
+                certfile=str(cert),
+                keyfile=None if key is None else str(key),
+                password=_no_password,
+            )
+    except (ssl.SSLError, OSError) as error:
+        raise ConfigError("TLS client certificate, key or CA is unreadable or invalid") from error
     return context
 
 

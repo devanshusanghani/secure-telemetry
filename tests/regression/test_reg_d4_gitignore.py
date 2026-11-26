@@ -44,7 +44,16 @@ SECRET_OR_RAW_PATHS = [
     "evidence/raw/x.pcap",
     "ssh-server-scripts/a.bat",
     ".superpowers/x",
+    "t.sqlite3-wal",
+    "t.sqlite3-shm",
+    "x.der",
+    "ca.srl",
+    "deploy/keys/id_ed25519",
+    "id_rsa_candump_A-ENG-45",
 ]
+
+# Files that MUST stay tracked even though they look like data.
+MUST_TRACK = ["tests/fixtures/s01_excerpt.log", "tests/fixtures/live/beacon_4.log"]
 
 
 def _is_ignored(path: str) -> bool:
@@ -70,3 +79,11 @@ def test_reg_d4_secret_paths_ignored() -> None:
         f"{not_ignored}. Add them to .gitignore under a clearly commented "
         "'Secrets and local data' block."
     )
+
+
+
+@pytest.mark.regression
+def test_reg_d4_fixtures_are_not_ignored() -> None:
+    """The trimmed, approved CAN fixtures must be committable."""
+    wrongly_ignored = [path for path in MUST_TRACK if _is_ignored(path)]
+    assert not wrongly_ignored, f"fixtures ignored by .gitignore: {wrongly_ignored}"
