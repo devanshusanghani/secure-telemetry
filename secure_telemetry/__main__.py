@@ -46,7 +46,13 @@ def _gateway(argv: list[str]) -> None:
     run(argv)
 
 
-SERVICES = {"ingest": _ingest, "gateway": _gateway}
+def _cli(argv: list[str]) -> None:
+    from secure_telemetry.cli import main as cli_main
+
+    cli_main(argv)
+
+
+SERVICES = {"ingest": _ingest, "gateway": _gateway, "cli": _cli}
 
 
 def main(argv: list[str] | None = None) -> None:

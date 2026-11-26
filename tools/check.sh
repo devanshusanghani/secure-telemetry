@@ -23,7 +23,7 @@ stage() {
 }
 
 stage "Ruff"
-ruff check secure_telemetry tests
+ruff check secure_telemetry tests deploy tools
 
 stage "Mypy"
 mypy secure_telemetry
