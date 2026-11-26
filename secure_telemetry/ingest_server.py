@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 import logging
 import math
+import re
 import ssl
 import threading
 import time
@@ -43,6 +44,7 @@ MAX_DRAIN_BYTES = 4 * MAX_BODY_BYTES
 MAX_SAMPLES = 2000
 PAST_WINDOW = 300.0
 FUTURE_WINDOW = 30.0
+_IDENT = re.compile(r"[A-Za-z0-9_.-]{1,64}")
 
 
 @dataclass(frozen=True)
@@ -85,9 +87,12 @@ class _BadRequest(Exception):
     pass
 
 
-def _parse_batch(
-    raw: bytes, allowed_signals: frozenset[str]
-) -> tuple[str, int, list[dict[str, Any]]]:
+def db_ident_ok(value: str) -> bool:
+    """True if value is a well-formed asset id (safe to record in the audit log)."""
+    return bool(_IDENT.fullmatch(value))
+
+
+def _parse_batch(raw: bytes) -> tuple[str, int, list[dict[str, Any]]]:
     try:
         doc = json.loads(raw, parse_constant=lambda _c: (_ for _ in ()).throw(ValueError()))
     except (ValueError, UnicodeDecodeError):
@@ -102,7 +107,7 @@ def _parse_batch(
     for s in samples:
         if not isinstance(s, dict) or set(s) != {"signal", "ts", "value"}:
             raise _BadRequest
-        if s["signal"] not in allowed_signals:
+        if not isinstance(s["signal"], str):
             raise _BadRequest
         for k in ("ts", "value"):
             v = s[k]
@@ -153,7 +158,9 @@ class _Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
     def log_message(self, format: str, *args: Any) -> None:  # noqa: A002 - stdlib signature
-        log.info("%s %s", self.address_string(), format % args)
+        # "ip:port <request line> <status>" - the client port lets
+        # tools/pcap_to_sequence.py join this line to the captured connection.
+        log.info("%s:%s %s", self.client_address[0], self.client_address[1], format % args)
 
     def _send(self, status: int, payload: dict[str, Any]) -> None:
         body = json.dumps(payload).encode()
@@ -173,6 +180,16 @@ class _Handler(BaseHTTPRequestHandler):
     def _deny(self, status: int, code: str, ident: MachineIdentity | None, reason: str) -> None:
         log.warning("deny %s %s: %s", self.path, ident.fingerprint[:12] if ident else "-", reason)
         self._send(status, {"error": code})
+
+    def _audit_deny(self, ident: MachineIdentity, asset_id: str, reason: str, now: float) -> None:
+        with self.server.write_lock:
+            conn = db.connect(self.server.cfg.db_path, self.server.cfg.db_key)
+            try:
+                gateway = Subject("gateway", None, ident.asset, None)
+                target = asset_id if db_ident_ok(asset_id) else None
+                ownership.record_audit(conn, gateway, Action.INGEST, target, False, reason, now)
+            finally:
+                conn.close()
 
     def do_GET(self) -> None:  # noqa: N802 - stdlib name
         ident = self._identity()
@@ -213,8 +230,19 @@ class _Handler(BaseHTTPRequestHandler):
             return
         raw = self.rfile.read(int(length))
         try:
-            asset_id, seq, samples = _parse_batch(raw, signal_ids(ident.asset))
-        except (_BadRequest, KeyError):
+            asset_id, seq, samples = _parse_batch(raw)
+        except _BadRequest:
+            self._send(400, {"error": "bad_request"})
+            return
+        if asset_id != ident.asset:  # authorization before any content validation
+            self._audit_deny(ident, asset_id, "wrong_asset", now)
+            self._deny(403, "forbidden", ident, "certificate bound to another asset")
+            return
+        try:
+            allowed = signal_ids(asset_id)
+        except KeyError:
+            allowed = frozenset()
+        if any(s["signal"] not in allowed for s in samples):
             self._send(400, {"error": "bad_request"})
             return
         if any(not now - PAST_WINDOW <= s["ts"] <= now + FUTURE_WINDOW for s in samples):
