@@ -18,25 +18,55 @@ Use the available J1939 sensor data from the CAN-connected devices attached to t
 
 ```mermaid
 flowchart LR
-	subgraph Asset[Lab Asset - J1939 CAN]
-		Devices[CAN-Connected Devices - Endpoint Count Unspecified]
-		Access[Live and/or Stored Endpoint Enforcement]
-		Devices --> Access
+	subgraph Asset[Asset trust boundary - J1939 CAN stays inside]
+		Devices[CAN-connected devices - count unspecified]
+		Live[Device live-data endpoint]
+		DeviceStore[Device stored-data endpoint, if supported]
+		Gateway[Trusted gateway mediates CAN and enforces endpoint policy]
+		Devices -->|raw J1939 frames| Gateway
+		Live -->|live data, if supported| Gateway
+		DeviceStore -->|stored data, if supported| Gateway
 	end
-	subgraph Daily[Daily Server - Stored-Data Endpoint]
-		Collector[J1939 Collector and Authenticated Ingestion]
-		Store[Encrypted Telemetry Store]
-		Port[Stored-Data Access Enforcement]
+	subgraph Daily[Daily server trust boundary - stored-data endpoint]
+		Collector[Collector with authenticated ingestion]
+		Store[Encrypted telemetry store]
+		Port[Server stored-data access enforcement]
 		Collector --> Store --> Port
 	end
-	Devices -->|J1939 frames| Collector
-	Access -->|MFA-authorized TLS responses| Users[Owner / Maintenance / Manufacturer / Buyer]
-	Port -->|MFA-authorized TLS responses| Users
-	Policy[Authoritative Owner Roles and Ownership Version] -.-> Access
+	Gateway -->|authenticated encrypted telemetry upload| Collector
+	Users[Owner / scoped readers / successor] -->|TLS + verified MFA session| Gateway
+	Users -->|TLS + verified MFA session| Port
+	Gateway -->|authorized live or device-stored response| Users
+	Port -->|authorized server-stored response| Users
+	Policy[Current owner grants + ownership version]
+	Policy -.-> Gateway
 	Policy -.-> Port
 ```
 
-Each endpoint releases data only through telemetry access enforcement, implemented on the device or in a trusted gateway mediating its CAN interface. Gateway hosting does not turn a device's live/stored endpoint into the daily server's logging database. Do not assume the controllers natively support TLS or MFA: raw J1939 stays inside the trusted asset/collector boundary, while externally exposed access and network ingestion paths require authenticated encryption. Encrypt stored telemetry on devices and server, or document the trusted encrypted storage mechanism protecting a device endpoint. This conceptual figure is not a recorded-traffic sequence diagram.
+This is the proposed enforcement architecture, not a deployment claim or recorded-traffic sequence diagram. Every device live/stored endpoint remains a distinct policy boundary even when a trusted gateway mediates it; gateway hosting does not turn that endpoint into the daily server's logging database. Each access point checks current owner grants and ownership version and denies when identity, scope, or current policy cannot be established. Human access requires a verified MFA session at the access boundary; do not assume controllers natively support MFA or TLS. Raw J1939 remains inside the trusted asset/collector boundary. Externally exposed access and network ingestion use authenticated encryption, and device/server storage must be protected by the approved encrypted-storage mechanism.
+
+### Boundary threat model
+
+The protected assets are telemetry signals and their asset, endpoint, mode,
+signal, and ownership-period labels; owner/grant state; authenticated sessions;
+and cryptographic keys. The principal trust boundaries are the CAN-connected
+asset and its mediating gateway, the network between gateway and daily server,
+the server's ingestion/storage/access components, and external human or
+publisher clients. The model assumes trusted runtimes and key administrators;
+it does not protect against their compromise or retract data already copied by
+an authorized reader.
+
+| Threat at boundary | Required control / residual limit |
+| --- | --- |
+| Unenrolled, wrong-role, or over-scoped reader requests a signal | Authenticate the human, require verified MFA, and authorize the full asset/endpoint/mode/signal/period scope on every access path. Unknown or absent policy is a denial. |
+| Alternate endpoint, server copy, or stale gateway state bypasses a revocation or ownership change | Apply the same current owner/grant version at each enforcement point; fail closed if freshness cannot be established. Exercise denial at each available path and after transfer. |
+| Network observer or active peer reads or replays ingestion/access traffic | Use authenticated encryption and peer verification; apply replay protection appropriate to the transport. TLS does not itself authorize a human or publisher. |
+| Spoofed J1939 source address is treated as a device or publisher identity | Treat CAN identifiers as protocol metadata, not cryptographic identity; authenticate gateway/publisher services separately. Raw CAN is not externally exposed. |
+| Compromised trusted runtime/key administrator or reader retains an authorized copy | Outside the confidentiality boundary; limit and audit trusted access, protect keys, and document that revocation cannot erase downloaded copies. |
+
+This short model does not cover equipment command/control, legal title
+adjudication, or assume radio hardware is deployed. Any wireless endpoint is
+untrusted and must meet the same authorization and transport requirements.
 
 Confirm device live/stored access mechanisms, storage/encryption capabilities, CAN/interface topology, and hostname mapping to `daily-server.research.colostate.edu`. Select a small signal set from supplied J1939 definitions: record each PGN/SPN, controller/source address, units, decoding, and unavailable/error-value handling. Do not invent sensor availability or infer cryptographic identity from a CAN source address; authenticate collector/gateway service identities separately.
 
@@ -71,22 +101,65 @@ Testing and evidence are part of each task, not later phases. Use pytest unit, i
 | --- | --- | --- |
 | 1.1 | Model and check the security policy | Build terse focused TLA+ models with high-level goals; check role-based enrollee read access and the separate ownership-transfer flow. Retain finite configurations, results, and representative traces; map goals to planned code and later test scenarios. See [models/README.md](./models/README.md). |
 | 1.2 | Transport and storage encryption | First implementation increment after the initial model checks. Test, implement, and trace authenticated TLS for device/server access, uploads, and administration; reject plaintext and invalid certificates. Encrypt persisted telemetry, buffers, and backups with separate keys; test keyless decryption failure and inspect captures/logs for disclosure. |
-| 1.3 | Boundary and access policy | Refine the model into an architecture figure, short threat model, and stakeholder access matrix for device live/stored and daily-server stored endpoints. Map per-asset/endpoint rights to deny-by-default enforcement and model-derived tests. |
+| 1.3 | Boundary and access policy | Define the architecture, threat model, and stakeholder access matrix for device live/stored and daily-server stored endpoints. Add a deny-by-default client-certificate fingerprint allowlist for separate daily-server read/publish/health/admin actions; derive endpoint-scope denial tests. |
 | 1.4 | Access levels | Use checked grant/read/revoke rules to test, implement, and trace scopes by asset, endpoint, live/stored mode, signal set, and ownership period. Demonstrate independent recipients and revocation, plus anonymous/wrong-role/cross-asset and alternate-copy denial. Manufacturers have no implicit access. |
 | 1.5 | MFA and sessions | Refine modeled MFA/freshness assumptions into a maintained-provider integration with two independent factors or a properly configured multi-factor authenticator. Test and trace verified sessions, fresh MFA for sensitive actions, failed/missing MFA, stale sessions, and recovery/alternate-endpoint bypasses. Publishers use separate machine credentials. |
 | 1.6 | Ownership enrollment and transfer | Implement checked enrollment/transfer rules with asset-bound, expiring, single-use enrollment authorization, current-owner initiation, and named-successor acceptance with fresh MFA. Test and trace atomic ownership/grant changes, stale sessions, disconnected endpoints, replay, and competing transfers using model-derived scenarios. |
 | 1.7 | J1939 integration and deployment | Deploy device/gateway and daily-server access services; validate the implementation against model-derived scenarios. Test PGN/SPN decoding using supplied definitions and CAN fixtures; trace supported endpoint reads and authenticated server ingestion. Exercise recovery and the supplied probe; retain regression results and observed sequence diagrams. |
 | 1.8 | Review and presentation | Cross-review each increment's tests, code, traces, secret handling, and denial behavior; assemble a clean archive from those artifacts. Rehearse the 30-minute live demo, rerun full pytest/probe checks, refresh traces after fixes, and record requirements changes. Both members explain end-to-end execution and implemented guidance. |
 
-### Access Levels and Ownership Defaults
+### WBS 1.3: Stakeholder access policy
 
-| Role | Rights |
-| --- | --- |
-| Owner | Read permitted data from the current ownership period across device and server endpoints; assign/revoke reader scopes; initiate ownership transfer. |
-| Scoped reader | Read only owner-approved assets, endpoints, live/stored modes, signals, and ownership periods; no role or ownership changes. Multiple parties can hold different scopes concurrently. |
-| Publisher | Upload allowed telemetry only for its bound asset; no stakeholder read or role-management rights. |
-| Provisioning administrator | Configure publisher identities and externally approved initial enrollment; no implicit telemetry reads or override of an enrolled owner's authority. |
-| Unauthenticated or ungranted party | No protected telemetry access. |
+The policy decision is scoped to the tuple
+`(subject, asset, endpoint, live/stored mode, signal set, ownership period)`.
+Allow a read only when the authenticated subject has a current owner-approved
+grant covering every requested dimension and the endpoint can confirm current
+ownership/grant state. Missing, ambiguous, stale, or unavailable authorization
+state means deny. Endpoint count is deployment-defined; the daily server is
+only one stored-data endpoint.
+
+| Stakeholder | Device live endpoint | Device stored endpoint (if supported) | Daily-server stored endpoint | Administrative actions |
+| --- | --- | --- | --- | --- |
+| Current owner | Current-period signals allowed by owner rights. | Current-period signals allowed by owner rights. | Current-period signals allowed by owner rights. | Assign/revoke scoped readers; initiate transfer; no endpoint-check bypass. |
+| Maintenance provider / other scoped reader | Only if the current grant names this asset, endpoint, live mode, signals, and period. | Only if the grant names this asset, endpoint, stored mode, signals, and period. | Only if the grant names this asset, server endpoint, stored mode, signals, and period. | None. Multiple readers may hold different scopes. |
+| Manufacturer | Same exact-scope rule as any other reader; manufacturer status grants nothing. | Same exact-scope rule; no implicit grant. | Same exact-scope rule; no implicit grant. | None. |
+| Successor / buyer | None before accepting; afterward only a new-period grant naming this endpoint and live mode. | None before accepting; afterward only a new-period grant naming this endpoint and stored mode. | None before accepting; afterward only a new-period grant naming the server endpoint and stored mode. | Accept only a transfer naming this successor, with fresh MFA; then grant others. |
+| Publisher / collector service | No stakeholder read. | No stakeholder read. | No stakeholder read. | Upload only for its authenticated, asset-bound publishing identity; no human role or ownership changes. |
+| Provisioning administrator | No implicit read. | No implicit read. | No implicit read. | Configure publisher identities and externally approved initial enrollment; no override of enrolled-owner authority. |
+| Unauthenticated, unenrolled, or ungranted party | Deny. | Deny. | Deny. | None. |
+
+Device endpoint cells apply only when that capability is present in the lab
+inventory. An owner-approved grant must always name the exact endpoint and
+mode. Historical data and old grants do not pass automatically to a successor;
+an owner must explicitly authorize any separately retained historical period.
+
+### Endpoint enforcement and model-derived test mapping
+
+Each access adapter (device, trusted gateway, or server stored-data port)
+must enforce the same policy decision; a server-side copy must not broaden a
+device grant. Human requests require a valid authenticated session and MFA
+before scope evaluation. Publisher ingestion is a separate machine-identity
+operation, not a human read grant. The prototype implements mutual TLS, a
+startup-loaded certificate-fingerprint allowlist for coarse daily-server
+actions, and encrypted payload storage. It does not implement owner-managed
+grants, MFA, stakeholder roles, asset/endpoint/mode/signal/period scoping, or
+policy freshness and revocation.
+
+| Policy rule / model basis | Enforcement obligation | Derived allowed/denied test |
+| --- | --- | --- |
+| `AccessPolicy.AccessSafety`: an enrollee can read only data permitted by an assigned role | Enforce role-derived signal scope at every read port. The current model does not include assets, endpoints, modes, ownership periods, sessions, or grants. | Allow a reader's permitted signal; deny a non-enrollee and deny an enrolled reader's out-of-role signal. |
+| Owner grant covers an exact asset/endpoint/mode/signal/period scope | Require every tuple dimension to match; do not infer rights from another endpoint or a stored copy. This is a design obligation beyond the current model. | For each available live, device-stored, and server-stored path, allow an exact grant and deny when each scope dimension is independently changed or omitted; include cross-asset denial. |
+| Current owner/grant version is required to authorize | Check current state for each request and fail closed on missing, stale, or unreachable state. Transfer/revocation behavior is specified separately under WBS 1.6. | Revoke or change ownership, then deny through all reachable endpoints; deny if an endpoint cannot confirm policy freshness. |
+| Publisher identity is distinct from human role membership | Authenticate the bound service and restrict ingestion to its asset; never grant read or owner rights through publisher credentials. | Allow an authorized bound upload; deny an untrusted, unbound, or wrong-asset publisher; verify it cannot read telemetry. |
+| MFA and authenticated transport protect the access boundary | Validate MFA/session at the access service and authenticated encryption on external access/ingestion links; these are not established by `AccessPolicy`. | Deny missing/failed MFA and invalid peers; verify plaintext access is rejected. |
+
+The checked `AccessPolicy` configuration is a finite role/data example, not
+proof of endpoint enforcement or arbitrary deployment behavior. Extend the
+model and tests when those dimensions are implemented; label the cases above
+as planned scenarios until exercised against the corresponding service
+boundaries.
+
+## Access Levels and Ownership Defaults
 
 Proposed transfer default: previous grants do not survive transfer; the successor explicitly reauthorizes recipients. Historical telemetry does not automatically pass to the successor, and delayed pre-transfer data must not be exposed as new-owner data. Every access port checks current ownership/grant state and fails closed if it cannot establish authority. Define the cutover and revocation deadline before testing.
 
@@ -122,8 +195,33 @@ python -m secure_telemetry `
   --tls-private-key C:\secure-telemetry\server-key.pem `
   --client-ca C:\secure-telemetry\client-ca.pem `
   --storage-file C:\secure-telemetry\telemetry.sqlite3 `
-  --storage-key C:\secure-telemetry\telemetry-key.bin
+  --storage-key C:\secure-telemetry\telemetry-key.bin `
+  --access-policy C:\secure-telemetry\access-policy.json
 ```
+
+The required access-policy JSON maps each authorized client's lowercase
+SHA-256 certificate fingerprint (64 hexadecimal characters, no colons) to
+explicit actions. For example:
+
+```json
+{
+  "clients": {
+    "0000000000000000000000000000000000000000000000000000000000000000": ["read", "health"],
+    "1111111111111111111111111111111111111111111111111111111111111111": ["publish"],
+    "2222222222222222222222222222222222222222222222222222222222222222": ["admin"]
+  }
+}
+```
+
+The fingerprints above are valid-format placeholders, not credentials. Obtain
+each real fingerprint from that client's PEM certificate with
+`python -c "import hashlib, ssl; p=r'C:\secure-telemetry\reader-cert.pem'; print(hashlib.sha256(ssl.PEM_cert_to_DER_cert(open(p, encoding='ascii').read())).hexdigest())"`.
+Only `GET /telemetry` with `read`, `POST /telemetry` with `publish`,
+`GET /health` with `health`, and `GET /admin/health` with `admin` are allowed;
+an unknown certificate or action is denied. Policy syntax and action names are
+validated at startup. Update the policy when a client certificate is rotated.
+Keep this file under the same approved access controls as other authorization
+configuration.
 
 The default bind address is loopback (`127.0.0.1`). Do not expose it on a
 network until the deployment boundary and authorization behavior are reviewed.
@@ -143,16 +241,21 @@ certificates under per-test temporary directories, then inject their paths
 through the service configuration. Storage keys are freshly generated test
 values in the same temporary directories. Test private keys and data are
 removed at test cleanup; no credentials or certificate fixtures are checked
-in. The tests cover TLS round trips, plaintext rejection, untrusted peer
-certificates, SQLite database creation, ciphertext non-disclosure, and
-missing/wrong storage keys. They also check tamper detection and reject using
-the TLS private-key file as the storage key.
+in. The tests cover TLS round trips, plaintext rejection, untrusted and
+unlisted client certificates, action-specific read/publish authorization,
+invalid policy rejection, SQLite database creation, ciphertext
+non-disclosure, and missing/wrong storage keys. They also check tamper
+detection and reject using the TLS private-key file as the storage key.
 
 This increment protects retained telemetry samples in a SQLite database.
 Reads return the most recently stored sample; retention policy, J1939
 decoding, and signal-level indexing are not yet implemented. It does not
-implement MFA, user/role authorization, publisher identity
-mapping, lab device access, or production key rotation. The assignment assumes
+implements a static client-certificate fingerprint allowlist for coarse
+daily-server endpoint actions, but not owner-managed grants, human
+user/role authorization, MFA, publisher provisioning or asset binding, signal
+or ownership-period scoping, live/device endpoint access, policy freshness,
+or production key rotation. The policy is loaded at startup, so changes
+require a restart; it is not a revocation service. The assignment assumes
 the installed database is encrypted at rest; the local prototype's ordinary
 SQLite file is not itself page-encrypted, so it must not be presented as proof
 of full-database encryption. No buffer or backup pipeline exists in this

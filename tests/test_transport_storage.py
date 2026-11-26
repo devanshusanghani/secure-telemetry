@@ -1,3 +1,4 @@
+import json
 import ipaddress
 import secrets
 import socket
@@ -141,6 +142,20 @@ class TransportAndStorageTests(unittest.TestCase):
         self.storage_file = self.directory / "telemetry.sqlite3"
 
     def _start_server(self, ca_file: Path | None = None):
+        client_fingerprint = x509.load_pem_x509_certificate(
+            self.client_cert.read_bytes()
+        ).fingerprint(hashes.SHA256()).hex()
+        access_policy = self.directory / "access-policy.json"
+        access_policy.write_text(
+            json.dumps(
+                {
+                    "clients": {
+                        client_fingerprint: ["read", "publish", "health", "admin"]
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
         config = ServiceConfig(
             host="127.0.0.1",
             port=0,
@@ -149,6 +164,7 @@ class TransportAndStorageTests(unittest.TestCase):
             client_ca=ca_file or self.ca_file,
             storage_file=self.storage_file,
             storage_key=self.storage_key,
+            access_policy=access_policy,
         )
         server = create_server(config)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -177,6 +193,84 @@ class TransportAndStorageTests(unittest.TestCase):
 
         self.assertEqual(status, 200)
         self.assertEqual(received, payload)
+
+    def test_trusted_but_unlisted_client_is_denied(self) -> None:
+        base_url = self._start_server()
+        other_client_cert, other_client_key = _make_leaf(
+            self.ca, self.ca_key, self.directory, "unlisted-client", server=False
+        )
+        context = _https_context(self.ca_file, other_client_cert, other_client_key)
+
+        with self.assertRaises(HTTPError) as error:
+            self._request(f"{base_url}/telemetry", context)
+
+        self.assertEqual(error.exception.code, 403)
+        self.assertEqual(error.exception.read(), b"forbidden")
+
+    def test_client_action_policy_separates_read_and_publish(self) -> None:
+        client_fingerprint = x509.load_pem_x509_certificate(
+            self.client_cert.read_bytes()
+        ).fingerprint(hashes.SHA256()).hex()
+        access_policy = self.directory / "read-only-policy.json"
+        access_policy.write_text(
+            json.dumps({"clients": {client_fingerprint: ["read"]}}),
+            encoding="utf-8",
+        )
+        config = ServiceConfig(
+            host="127.0.0.1",
+            port=0,
+            tls_certificate=self.server_cert,
+            tls_private_key=self.server_key,
+            client_ca=self.ca_file,
+            storage_file=self.storage_file,
+            storage_key=self.storage_key,
+            access_policy=access_policy,
+        )
+        server = create_server(config)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(thread.join, 2)
+        self.addCleanup(server.shutdown)
+        base_url = f"https://127.0.0.1:{server.server_address[1]}"
+        context = _https_context(self.ca_file, self.client_cert, self.client_key)
+
+        with self.assertRaises(HTTPError) as error:
+            self._request(f"{base_url}/telemetry", context)
+
+        self.assertEqual(error.exception.code, 404)
+        self.assertEqual(error.exception.read(), b"telemetry not found")
+        with self.assertRaises(HTTPError) as error:
+            self._request(
+                f"{base_url}/telemetry", context, method="POST", data=b"must not store"
+            )
+
+        self.assertEqual(error.exception.code, 403)
+        self.assertEqual(error.exception.read(), b"forbidden")
+        with closing(sqlite3.connect(self.storage_file)) as connection, connection:
+            self.assertEqual(
+                connection.execute("SELECT COUNT(*) FROM telemetry").fetchone()[0], 0
+            )
+
+    def test_invalid_access_policy_fails_startup(self) -> None:
+        access_policy = self.directory / "invalid-policy.json"
+        access_policy.write_text(
+            json.dumps({"clients": {"not-a-fingerprint": ["read"]}}),
+            encoding="utf-8",
+        )
+        config = ServiceConfig(
+            host="127.0.0.1",
+            port=0,
+            tls_certificate=self.server_cert,
+            tls_private_key=self.server_key,
+            client_ca=self.ca_file,
+            storage_file=self.storage_file,
+            storage_key=self.storage_key,
+            access_policy=access_policy,
+        )
+
+        with self.assertRaisesRegex(ValueError, "SHA-256 fingerprints"):
+            create_server(config)
 
     def test_plaintext_http_is_not_served(self) -> None:
         base_url = self._start_server()
@@ -286,6 +380,7 @@ class TransportAndStorageTests(unittest.TestCase):
             client_ca=self.ca_file,
             storage_file=self.storage_file,
             storage_key=self.server_key,
+            access_policy=self.directory / "access-policy.json",
         )
 
         with self.assertRaises(ValueError):

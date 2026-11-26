@@ -7,6 +7,7 @@ from pathlib import Path
 
 from cryptography.exceptions import InvalidTag
 
+from secure_telemetry.policy import AccessPolicy
 from secure_telemetry.storage import EncryptedSQLiteStore
 
 
@@ -20,6 +21,7 @@ class ServiceConfig:
     client_ca: Path
     storage_file: Path
     storage_key: Path
+    access_policy: Path
     host: str = "127.0.0.1"
     port: int = 8443
 
@@ -28,6 +30,7 @@ def create_server(config: ServiceConfig) -> ThreadingHTTPServer:
     if config.tls_private_key.resolve() == config.storage_key.resolve():
         raise ValueError("TLS private key and storage key must be separate files")
 
+    access_policy = AccessPolicy.load(config.access_policy)
     store = EncryptedSQLiteStore(config.storage_file, config.storage_key)
     tls_context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     tls_context.minimum_version = ssl.TLSVersion.TLSv1_2
@@ -48,12 +51,28 @@ def create_server(config: ServiceConfig) -> ThreadingHTTPServer:
             self.end_headers()
             self.wfile.write(body)
 
+        def _authorized(self, action: str) -> bool:
+            certificate = self.connection.getpeercert(binary_form=True)
+            if not access_policy.allows(certificate, action):
+                self._respond(403, b"forbidden")
+                return False
+            return True
+
         def do_GET(self) -> None:
-            if self.path in ("/health", "/admin/health"):
+            if self.path == "/health":
+                if not self._authorized("health"):
+                    return
+                self._respond(200, b"ok")
+                return
+            if self.path == "/admin/health":
+                if not self._authorized("admin"):
+                    return
                 self._respond(200, b"ok")
                 return
             if self.path != "/telemetry":
                 self._respond(404, b"not found")
+                return
+            if not self._authorized("read"):
                 return
             try:
                 payload = store.read()
@@ -69,6 +88,8 @@ def create_server(config: ServiceConfig) -> ThreadingHTTPServer:
         def do_POST(self) -> None:
             if self.path != "/telemetry":
                 self._respond(404, b"not found")
+                return
+            if not self._authorized("publish"):
                 return
             content_length = self.headers.get("Content-Length")
             if content_length is None:
@@ -109,6 +130,7 @@ def main() -> None:
     parser.add_argument("--client-ca", type=Path, required=True)
     parser.add_argument("--storage-file", type=Path, required=True)
     parser.add_argument("--storage-key", type=Path, required=True)
+    parser.add_argument("--access-policy", type=Path, required=True)
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8443)
     arguments = parser.parse_args()
@@ -119,6 +141,7 @@ def main() -> None:
         client_ca=arguments.client_ca,
         storage_file=arguments.storage_file,
         storage_key=arguments.storage_key,
+        access_policy=arguments.access_policy,
         host=arguments.host,
         port=arguments.port,
     )
