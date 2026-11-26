@@ -74,6 +74,19 @@ def _audit(
     conn.commit()
 
 
+def record_audit(
+    conn: sqlite3.Connection,
+    subject: Subject,
+    action: Action,
+    asset_id: str | None,
+    allowed: bool,
+    reason: str,
+    now: float,
+) -> None:
+    """Public audit hook for other services (ingest, API)."""
+    _audit(conn, subject, action, asset_id, allowed, reason, now)
+
+
 def _refuse(
     conn: sqlite3.Connection,
     subject: Subject,
