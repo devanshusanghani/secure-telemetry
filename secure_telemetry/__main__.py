@@ -52,7 +52,19 @@ def _cli(argv: list[str]) -> None:
     cli_main(argv)
 
 
-SERVICES = {"ingest": _ingest, "gateway": _gateway, "cli": _cli}
+def _api(argv: list[str]) -> None:
+    from secure_telemetry.api_main import run
+
+    p = argparse.ArgumentParser(prog="secure_telemetry api")
+    for flag in ("--tls-certificate", "--tls-private-key", "--db", "--db-key", "--row-key"):
+        p.add_argument(flag, type=Path, required=True)
+    p.add_argument("--host", default="127.0.0.1")
+    p.add_argument("--port", type=int, default=9443)
+    a = p.parse_args(argv)
+    run(a.host, a.port, a.tls_certificate, a.tls_private_key, a.db, a.db_key, a.row_key)
+
+
+SERVICES = {"ingest": _ingest, "api": _api, "gateway": _gateway, "cli": _cli}
 
 
 def main(argv: list[str] | None = None) -> None:
