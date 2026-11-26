@@ -34,7 +34,7 @@ select = ["E", "F", "W", "I", "UP", "B", "S", "SIM"]
 
 [tool.ruff.lint.per-file-ignores]
 # Tests may assert, spawn git/openssl subprocesses and bind loopback sockets.
-"tests/**" = ["S101", "S310", "S603", "S607", "S104", "S105", "S106"]
+"tests/**" = ["E501", "S101", "S310", "S603", "S607", "S104", "S105", "S106"]
 
 [tool.mypy]
 python_version = "3.10"
