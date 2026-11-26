@@ -8,6 +8,7 @@ requires-python = ">=3.10"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."]
 markers = [
     "unit: isolated unit tests",
     "integration: tests across component boundaries",
