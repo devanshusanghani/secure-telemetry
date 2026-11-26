@@ -88,3 +88,30 @@ traffic:
   configuration uses a small finite representative set.
 - Historical access periods are represented as grant-scope values. Data
   disclosure and copy retention are outside these state machines.
+
+## TelemetryPolicy.tla — the attacker model (current, supersedes the two above)
+
+`TelemetryPolicy.tla` mirrors `secure_telemetry/pdp.py` and `ownership.py` with
+two assets, a dealer, and attacker actions next to the honest ones:
+`SelfRegisterAsDealer`, `DealerOffer`, `ReplayAccept`, `WrongBuyerAccept`,
+`StaleGrantRead`, `CrossAssetRead`. Each attacker action is enabled only when
+the guard the implementation relies on is missing, so with the real guards they
+never fire. Invariants: `TypeOK`, `OwnerUnique`, `ReadsAuthorized`,
+`NoStaleAuthority`; action property `SensitiveNeedsFreshMfa`.
+
+`EpochCheck` is the single switch between the good model
+(`TelemetryPolicy.cfg`) and the deliberately broken one
+(`TelemetryPolicy_bug.cfg`). TLC passes the first and finds a counterexample in
+the second, which shows the checks can fail — the old models could not (D5).
+Results: `results.md`; trace: `traces/`; replayed against the code by
+`tests/regression/test_reg_tlc_stale_grant.py`; TLC itself is run in CI-like
+fashion by `tests/regression/test_reg_d5_model_can_fail.py` when `TLA2TOOLS`
+is set.
+
+| Model element | Implementation | Tests |
+| --- | --- | --- |
+| Read guard (owner, or grant with same asset, signal and epoch) | `pdp.decide` rule 9 | `test_pdp_table.py` rows `grant_old_epoch_denied`, `grant_for_asset_a_used_on_asset_b_same_epoch_denied` |
+| Accept: pending offer, named buyer, same epoch, fresh MFA | `pdp._offer_names`, `ownership.accept_transfer` | `accept_*_denied` rows, `test_transfer_race.py` |
+| Accept drops the asset's grants | `ownership._clear_grants` | `test_accept_atomic`, `test_reg_tlc_stale_grant` |
+| Sensitive actions need fresh MFA | `pdp._mfa_fresh` | `*_stale_mfa_*` rows, property test |
+| Dealer label grants nothing | no `org` input to `decide` | `test_kia_dealer_takeover_chain_fails` |
