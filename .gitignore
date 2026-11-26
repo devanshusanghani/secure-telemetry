@@ -225,3 +225,10 @@ models/*_trace_*.tlc
 models/*.class
 models/*.out
 models/*.dump
+
+
+#ssh-server-scripts
+ssh-server-scripts/
+AI Documents/
+# executor workspace (ledger, briefs)
+.superpowers/
