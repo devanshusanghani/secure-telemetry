@@ -1,0 +1,276 @@
+"""Human authentication with Argon2id passwords, TOTP, and opaque sessions.
+
+Pending MFA challenges are intentionally process-local: they are held only in a
+locked in-memory dictionary, expire after two minutes, and do not survive a
+process restart. Raw challenge and session tokens are never stored.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import re
+import secrets
+import sqlite3
+import threading
+from typing import Literal, cast
+
+import pyotp
+from argon2 import PasswordHasher
+from argon2.exceptions import VerificationError, VerifyMismatchError
+
+from secure_telemetry.model import Subject, SubjectKind
+
+IDLE_SECONDS = 900
+ABSOLUTE_SECONDS = 28_800
+MFA_TOKEN_SECONDS = 120
+LOCKOUT_FAILURES = 5
+LOCKOUT_SECONDS = 900
+
+_USERNAME = re.compile(r"^[a-z0-9_.-]{3,32}$")
+_PASSWORD_HASHER = PasswordHasher()
+_DUMMY_HASH = _PASSWORD_HASHER.hash(secrets.token_urlsafe(32))
+_PENDING_MFA: dict[str, tuple[int, float]] = {}
+_PENDING_MFA_LOCK = threading.Lock()
+
+_ErrorCode = Literal["unauthenticated", "rate_limited"]
+_ERROR_CODES = frozenset({"unauthenticated", "rate_limited"})
+
+
+class AuthError(Exception):
+    """An authentication failure safe to expose to a client."""
+
+    def __init__(self, code: _ErrorCode) -> None:
+        if code not in _ERROR_CODES:
+            raise ValueError("invalid authentication error code")
+        super().__init__(code)
+
+
+def _token_hash(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def _matched_totp_step(secret: str, code: str, now: float) -> int | None:
+    totp = pyotp.TOTP(secret)
+    if not totp.verify(code, for_time=now, valid_window=1):
+        return None
+    current_step = int(now // 30)
+    for offset in (-1, 0, 1):
+        step = current_step + offset
+        if pyotp.utils.strings_equal(totp.at(step * 30), code):
+            return step
+    return None
+
+
+def create_user(
+    conn: sqlite3.Connection,
+    username: str,
+    password: str,
+    org: str,
+    kind: str = "person",
+) -> tuple[int, str]:
+    """Provision an account and return its id and one-time TOTP setup URI."""
+    if _USERNAME.fullmatch(username) is None:
+        raise ValueError("invalid username")
+    if len(password) < 12:
+        raise ValueError("password must be at least 12 characters")
+
+    secret = pyotp.random_base32()
+    password_hash = _PASSWORD_HASHER.hash(password)
+    cursor = conn.execute(
+        """
+        INSERT INTO users (username, org, kind, pw_hash, totp_secret)
+        VALUES (?, ?, ?, ?, ?)
+        """,
+        (username, org, kind, password_hash, secret),
+    )
+    conn.commit()
+    user_id = cursor.lastrowid
+    if user_id is None:
+        raise RuntimeError("user insert did not return an id")
+    uri = pyotp.TOTP(secret).provisioning_uri(
+        name=username,
+        issuer_name="SecureTelemetry",
+    )
+    return user_id, uri
+
+
+def begin_login(
+    conn: sqlite3.Connection,
+    username: str,
+    password: str,
+    now: float,
+) -> str:
+    """Verify a password and return a short-lived, single-use MFA challenge."""
+    row = conn.execute(
+        """
+        SELECT id, pw_hash, failed, locked_until
+        FROM users WHERE username = ?
+        """,
+        (username,),
+    ).fetchone()
+    if row is None:
+        with contextlib.suppress(VerifyMismatchError, VerificationError):
+            _PASSWORD_HASHER.verify(_DUMMY_HASH, password)
+        raise AuthError("unauthenticated")
+
+    user_id = int(row[0])
+    password_hash = str(row[1])
+    failed = int(row[2])
+    locked_until = float(row[3])
+    if now < locked_until:
+        raise AuthError("rate_limited")
+
+    password_ok: bool = False
+    with contextlib.suppress(VerifyMismatchError, VerificationError):
+        password_ok = bool(_PASSWORD_HASHER.verify(password_hash, password))
+
+    if not password_ok:
+        failed += 1
+        if failed >= LOCKOUT_FAILURES:
+            conn.execute(
+                "UPDATE users SET failed = 0, locked_until = ? WHERE id = ?",
+                (now + LOCKOUT_SECONDS, user_id),
+            )
+        else:
+            conn.execute("UPDATE users SET failed = ? WHERE id = ?", (failed, user_id))
+        conn.commit()
+        raise AuthError("unauthenticated")
+
+    conn.execute(
+        "UPDATE users SET failed = 0, locked_until = 0 WHERE id = ?",
+        (user_id,),
+    )
+    conn.commit()
+    token = secrets.token_urlsafe(32)
+    with _PENDING_MFA_LOCK:
+        _PENDING_MFA[_token_hash(token)] = (user_id, now + MFA_TOKEN_SECONDS)
+    return token
+
+
+def complete_mfa(
+    conn: sqlite3.Connection,
+    mfa_token: str,
+    code: str,
+    now: float,
+) -> str:
+    """Consume an MFA challenge and create a hashed server-side session."""
+    with _PENDING_MFA_LOCK:
+        pending = _PENDING_MFA.pop(_token_hash(mfa_token), None)
+    if pending is None or now > pending[1]:
+        raise AuthError("unauthenticated")
+
+    user_id = pending[0]
+    row = conn.execute(
+        "SELECT totp_secret, totp_last_step FROM users WHERE id = ?",
+        (user_id,),
+    ).fetchone()
+    if row is None:
+        raise AuthError("unauthenticated")
+    step = _matched_totp_step(str(row[0]), code, now)
+    if step is None or step <= int(row[1]):
+        raise AuthError("unauthenticated")
+
+    cursor = conn.execute(
+        """
+        UPDATE users SET totp_last_step = ?
+        WHERE id = ? AND totp_last_step < ?
+        """,
+        (step, user_id, step),
+    )
+    if cursor.rowcount != 1:
+        conn.rollback()
+        raise AuthError("unauthenticated")
+
+    session_token = secrets.token_urlsafe(32)
+    conn.execute(
+        """
+        INSERT INTO sessions (token_hash, user_id, created, last_seen, mfa_at)
+        VALUES (?, ?, ?, ?, ?)
+        """,
+        (_token_hash(session_token), user_id, now, now, now),
+    )
+    conn.commit()
+    return session_token
+
+
+def reauth(conn: sqlite3.Connection, token: str, code: str, now: float) -> None:
+    """Refresh a live session's MFA timestamp after a non-replayed TOTP."""
+    subject = resolve_session(conn, token, now)
+    if subject is None or subject.user_id is None:
+        raise AuthError("unauthenticated")
+
+    token_hash = _token_hash(token)
+    row = conn.execute(
+        """
+        SELECT users.totp_secret, users.totp_last_step
+        FROM sessions JOIN users ON users.id = sessions.user_id
+        WHERE sessions.token_hash = ? AND users.id = ?
+        """,
+        (token_hash, subject.user_id),
+    ).fetchone()
+    if row is None:
+        raise AuthError("unauthenticated")
+    step = _matched_totp_step(str(row[0]), code, now)
+    if step is None or step <= int(row[1]):
+        raise AuthError("unauthenticated")
+
+    cursor = conn.execute(
+        """
+        UPDATE users SET totp_last_step = ?
+        WHERE id = ? AND totp_last_step < ?
+        """,
+        (step, subject.user_id, step),
+    )
+    if cursor.rowcount != 1:
+        conn.rollback()
+        raise AuthError("unauthenticated")
+    conn.execute(
+        "UPDATE sessions SET mfa_at = ? WHERE token_hash = ?",
+        (now, token_hash),
+    )
+    conn.commit()
+
+
+def resolve_session(
+    conn: sqlite3.Connection,
+    token: str | None,
+    now: float,
+) -> Subject | None:
+    """Resolve a live session, enforcing idle and absolute expiry."""
+    if token is None:
+        return None
+    token_hash = _token_hash(token)
+    row = conn.execute(
+        """
+        SELECT users.id, users.kind, sessions.created,
+               sessions.last_seen, sessions.mfa_at
+        FROM sessions JOIN users ON users.id = sessions.user_id
+        WHERE sessions.token_hash = ?
+        """,
+        (token_hash,),
+    ).fetchone()
+    if row is None:
+        return None
+
+    created = float(row[2])
+    last_seen = float(row[3])
+    if now - last_seen > IDLE_SECONDS or now - created > ABSOLUTE_SECONDS:
+        conn.execute("DELETE FROM sessions WHERE token_hash = ?", (token_hash,))
+        conn.commit()
+        return None
+
+    conn.execute(
+        "UPDATE sessions SET last_seen = ? WHERE token_hash = ?",
+        (now, token_hash),
+    )
+    conn.commit()
+    kind = cast(SubjectKind, str(row[1]))
+    mfa_at = None if row[4] is None else float(row[4])
+    return Subject(kind=kind, user_id=int(row[0]), gateway_asset=None, mfa_at=mfa_at)
+
+
+def logout(conn: sqlite3.Connection, token: str) -> None:
+    """Delete a session identified by its raw bearer token."""
+    conn.execute("DELETE FROM sessions WHERE token_hash = ?", (_token_hash(token),))
+    conn.commit()
