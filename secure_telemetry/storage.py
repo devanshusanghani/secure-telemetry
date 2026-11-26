@@ -1,11 +1,10 @@
 import os
 import sqlite3
+from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Iterator
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-
 
 _ENVELOPE = b"STEL\x01"
 _NONCE_LENGTH = 12

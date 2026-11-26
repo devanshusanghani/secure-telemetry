@@ -517,7 +517,7 @@ Remaining risks:
 - **No powered team ECU yet.** Power the Bendix ECU on beacon_47, or get bbb_48
   back online, before the demo.
 - **Probe contract unknown.**
-- **Dev's availability:** today and tomorrow. Daniel is active.
+- **Availability:** Dev has hands-on time Thu–Fri; Daniel is unavailable.
 - **Python 3.10 on the server.**
 
 **Split:** Daniel is unavailable. The AI builds every track in small,

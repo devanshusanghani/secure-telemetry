@@ -232,3 +232,23 @@ ssh-server-scripts/
 AI Documents/
 # executor workspace (ledger, briefs)
 .superpowers/
+
+# Secrets and local data
+*.pem
+*.key
+*.crt
+*.p12
+*.bin
+*.sqlite3
+*.db
+*.db-wal
+*.db-shm
+*.pcap
+*.pcapng
+keylog*.txt
+*.keylog
+st-secrets/
+evidence/raw/
+CAN_Data/
+Documents/
+.st_session

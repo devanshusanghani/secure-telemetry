@@ -1,0 +1,47 @@
+[build-system]
+requires = ["setuptools"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "secure-telemetry"
+requires-python = ">=3.10"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "unit: isolated unit tests",
+    "integration: tests across component boundaries",
+    "regression: tests guarding fixed defects",
+    "e2e: tests against a deployed system",
+    "conformance: tests of the published API contract",
+    "acceptance: stakeholder scenario tests",
+    "fuzz: property-based and fuzz tests",
+    "pentest: scripted security attack tests",
+    "chaos: failure and recovery tests",
+]
+addopts = '-m "not e2e and not conformance"'
+
+[tool.ruff]
+target-version = "py310"
+line-length = 100
+
+[tool.ruff.lint]
+# Explicit rule set: pyflakes, pycodestyle, isort, pyupgrade, bugbear,
+# flake8-bandit (security), simplify. EXE rules are omitted because files on
+# the Windows-mounted checkout always look executable.
+select = ["E", "F", "W", "I", "UP", "B", "S", "SIM"]
+
+[tool.ruff.lint.per-file-ignores]
+# Tests may assert, spawn git/openssl subprocesses and bind loopback sockets.
+"tests/**" = ["S101", "S310", "S603", "S607", "S104", "S105", "S106"]
+
+[tool.mypy]
+python_version = "3.10"
+
+[[tool.mypy.overrides]]
+module = [
+    "secure_telemetry.pdp",
+    "secure_telemetry.auth",
+    "secure_telemetry.ownership",
+]
+strict = true

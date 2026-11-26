@@ -10,7 +10,6 @@ from cryptography.exceptions import InvalidTag
 from secure_telemetry.policy import AccessPolicy
 from secure_telemetry.storage import EncryptedSQLiteStore
 
-
 _MAX_TELEMETRY_BYTES = 1_048_576
 
 

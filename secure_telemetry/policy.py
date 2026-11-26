@@ -3,7 +3,6 @@ import json
 import re
 from pathlib import Path
 
-
 _FINGERPRINT_PATTERN = re.compile(r"[0-9a-f]{64}\Z")
 _ACTIONS = frozenset({"read", "publish", "health", "admin"})
 
