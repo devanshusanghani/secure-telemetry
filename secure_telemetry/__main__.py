@@ -40,7 +40,13 @@ def _ingest(argv: list[str]) -> None:
         server.serve_forever()
 
 
-SERVICES = {"ingest": _ingest}
+def _gateway(argv: list[str]) -> None:
+    from secure_telemetry.gateway.__main__ import run
+
+    run(argv)
+
+
+SERVICES = {"ingest": _ingest, "gateway": _gateway}
 
 
 def main(argv: list[str] | None = None) -> None:

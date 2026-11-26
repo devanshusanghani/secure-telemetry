@@ -1,0 +1,76 @@
+"""Run one gateway for one asset.
+
+    python -m secure_telemetry gateway --asset A-ENG-45 --source ssh --ssh-host beacon_4 \
+        --iface can0 --url https://127.0.0.1:8443/v1/ingest --ca ca.pem --cert gw.pem --key gw.key
+
+    python -m secure_telemetry gateway --asset A-S01 --source replay \
+        --replay tests/fixtures/s01_excerpt.log --speed 1 --loop ...
+"""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import time
+from pathlib import Path
+from typing import Any
+
+from secure_telemetry.config import check_key_files
+from secure_telemetry.gateway.pipeline import Pipeline
+from secure_telemetry.gateway.sources import LogReplaySource, SocketCanSource, SshCandumpSource
+from secure_telemetry.gateway.uplink import Uplink, https_poster
+from secure_telemetry.j1939.catalog import Catalog
+from secure_telemetry.tls import client_context
+
+log = logging.getLogger("secure_telemetry.gateway")
+
+
+def _source(a: argparse.Namespace) -> Any:
+    if a.source == "replay":
+        return LogReplaySource(a.replay, speed=a.speed)
+    if a.source == "ssh":
+        return SshCandumpSource(a.ssh_host, a.iface)
+    return SocketCanSource(a.iface)
+
+
+def run(argv: list[str]) -> None:
+    p = argparse.ArgumentParser(prog="secure_telemetry gateway")
+    p.add_argument("--asset", required=True)
+    p.add_argument("--source", choices=("replay", "ssh", "socketcan"), required=True)
+    p.add_argument("--replay", type=Path)
+    p.add_argument("--speed", type=float, default=1.0)
+    p.add_argument("--loop", action="store_true", help="restart the replay at the end")
+    p.add_argument("--ssh-host")
+    p.add_argument("--iface", default="can0")
+    p.add_argument("--url", required=True)
+    p.add_argument("--ca", type=Path, required=True)
+    p.add_argument("--cert", type=Path, required=True)
+    p.add_argument("--key", type=Path, required=True)
+    a = p.parse_args(argv)
+    if a.source == "replay" and a.replay is None:
+        p.error("--replay is required with --source replay")
+    if a.source == "ssh" and not a.ssh_host:
+        p.error("--ssh-host is required with --source ssh")
+
+    check_key_files({"gateway_private_key": a.key})
+    pipeline = Pipeline(Catalog.for_asset(a.asset))
+    uplink = Uplink(a.asset, https_poster(a.url, client_context(a.ca, a.cert, a.key)))
+    last_flush = last_health = time.monotonic()
+    while True:
+        source = _source(a)
+        for frame in source:
+            uplink.add(pipeline.process(frame))
+            now = time.monotonic()
+            if now - last_flush >= 1.0:
+                while uplink.buffered and uplink.flush():
+                    pass
+                last_flush = now
+            if now - last_health >= 10.0:
+                log.info(
+                    "health=%s pipeline=%s uplink=%s", source.health(), pipeline.stats, uplink.stats
+                )
+                last_health = now
+        while uplink.buffered and uplink.flush():
+            pass
+        if not (a.source == "replay" and a.loop):
+            break

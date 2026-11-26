@@ -39,6 +39,7 @@ from secure_telemetry.tls import server_context
 log = logging.getLogger("secure_telemetry.ingest")
 
 MAX_BODY_BYTES = 1_048_576
+MAX_DRAIN_BYTES = 4 * MAX_BODY_BYTES
 MAX_SAMPLES = 2000
 PAST_WINDOW = 300.0
 FUTURE_WINDOW = 30.0
@@ -201,7 +202,14 @@ class _Handler(BaseHTTPRequestHandler):
             return
         if int(length) > MAX_BODY_BYTES:
             self.close_connection = True
-            self._send(413, {"error": "too_large"})
+            if int(length) <= MAX_DRAIN_BYTES:  # drain so the client can read the 413
+                remaining = int(length)
+                while remaining > 0:
+                    chunk = self.rfile.read(min(65536, remaining))
+                    if not chunk:
+                        break
+                    remaining -= len(chunk)
+                self._send(413, {"error": "too_large"})
             return
         raw = self.rfile.read(int(length))
         try:

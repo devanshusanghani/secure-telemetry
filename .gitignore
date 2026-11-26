@@ -267,3 +267,10 @@ deploy/keys/
 !tests/fixtures/*.log
 !tests/fixtures/live/
 !tests/fixtures/live/*.log
+
+# TLC scratch output
+states/
+models/states/
+*.tlc
+models/*_TTrace_*.tla
+models/*_TTrace_*.bin

@@ -62,9 +62,7 @@ class Pipeline:
             self.stats["mitm_dropped"] += 1
             return []
 
-        signals = self._catalog.by_pgn_sa.get(
-            (pgn_of(frame.can_id), sa_of(frame.can_id))
-        )
+        signals = self._catalog.by_pgn_sa.get((pgn_of(frame.can_id), sa_of(frame.can_id)))
         if not signals:
             self.stats["unwanted"] += 1
             return []
@@ -76,7 +74,5 @@ class Pipeline:
                 self.stats["not_available"] += 1
                 continue
             self.stats["samples"] += 1
-            samples.append(
-                DecodedSample(sig.id, frame.ts, raw * sig.scale + sig.offset)
-            )
+            samples.append(DecodedSample(sig.id, frame.ts, raw * sig.scale + sig.offset))
         return samples
