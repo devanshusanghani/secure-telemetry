@@ -40,6 +40,10 @@ select = ["E", "F", "W", "I", "UP", "B", "S", "SIM"]
 python_version = "3.10"
 
 [[tool.mypy.overrides]]
+module = ["sqlcipher3", "sqlcipher3.*"]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
 module = [
     "secure_telemetry.pdp",
     "secure_telemetry.auth",
