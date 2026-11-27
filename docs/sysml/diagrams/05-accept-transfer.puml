@@ -1,0 +1,46 @@
+@startuml 05-accept-transfer
+' Activity: atomic ownership transfer (docs/sysml/05-actions.sysml AcceptTransferTransaction)
+skinparam monochrome true
+skinparam shadowing false
+skinparam activity {
+  BackgroundColor White
+  BorderColor Black
+  DiamondBackgroundColor White
+  DiamondBorderColor Black
+}
+
+title accept_transfer() — one BEGIN IMMEDIATE transaction (secure_telemetry/ownership.py)\nPOST /v1/transfers/{transfer_id}/accept
+
+start
+:buyer calls accept with Bearer session\n(fresh MFA <= 300 s required);
+:conn.commit() then **BEGIN IMMEDIATE**\n(write lock taken BEFORE reading the offer,\nso two racing accepts serialize);
+:SELECT transfers row and assets row;
+:build OfferView **from the stored row**\n(buyer identity never comes from a request);
+:decide(buyer, accept, asset, grants, now,\noffer=stored);
+if (offer pending? this asset? this epoch?\nfrom the current owner? unexpired?\nnames this subject, who is not the owner?) then (no)
+  :conn.rollback();
+  :append audit row: deny, reason\n("not_named_buyer" / "stale_mfa" / ...);
+  :raise Denied(reason)\n-> 403 {"error":"forbidden"} (uniform);
+  stop
+else (yes)
+endif
+:UPDATE assets SET owner_id = buyer,\nepoch = epoch + 1;
+:INSERT INTO epochs(asset_id, epoch+1, now)\n(records when the new epoch began);
+:DELETE FROM grants WHERE asset_id\n(**every old grantee loses access at once**);
+:UPDATE transfers SET status = 'accepted';
+:**commit** — no partial state was ever visible;
+:append audit row: allow, "ok"\n(actor, accept, asset);
+:204 No Content to the buyer;
+
+note right
+  Chaos tier proves the atomicity:
+  tests/chaos/test_transfer_race.py::
+  test_two_threads_accept_one_wins
+  test_crash_mid_accept_leaves_no_partial_state
+  Unit tier proves the denials:
+  tests/unit/test_ownership.py::
+  test_accept_atomic, test_accept_by_wrong_user_denied,
+  test_accept_after_cancel_denied, test_accept_expired_denied
+end note
+stop
+@enduml

@@ -1,0 +1,119 @@
+@startuml 05-authorization-decision
+' Activity: pdp.decide() rule order, every deny reason (docs/sysml/05-actions.sysml)
+skinparam monochrome true
+skinparam shadowing false
+skinparam activity {
+  BackgroundColor White
+  BorderColor Black
+  DiamondBackgroundColor White
+  DiamondBorderColor Black
+}
+
+title decide(subject, action, asset, grants, now, signal, offer)\n— secure_telemetry/pdp.py, mirrored rule for rule
+
+start
+partition "public decide() wrapper" #FFFFFF {
+  note right
+    Any exception anywhere inside
+    (including a GrantView carrying raw
+    JSON instead of real frozensets)
+    becomes DENY "indeterminate":
+    authorization fails closed.
+  end note
+}
+if (rule 1: subject authenticated?\nanonymous, or person/admin with\nno user_id or no mfa_at) then (no)
+  :**DENY "unauthenticated"**\n(401 at route level);
+  stop
+else (yes)
+endif
+if (rule 2: action allowed for\nprincipal kind?\nadmin->{admin}, gateway->{ingest},\nperson->all but ingest/admin) then (no)
+  :**DENY "forbidden_action"**\n(403 forbidden);
+  stop
+else (yes)
+endif
+if (rule 3: action is "admin"?) then (yes)
+  if (rule 3a: MFA fresh\n(0 <= now-mfa_at <= 300 s)?) then (no)
+    :**DENY "stale_mfa"**;
+    stop
+  else (yes)
+  endif
+  if (rule 3b: asset already owned?) then (yes)
+    :**DENY "already_enrolled"**\nadmins never touch an owned asset;
+    stop
+  else (no)
+    :ALLOW "ok"\nregister / re-issue enrollment code;
+    stop
+  endif
+else (not admin)
+endif
+if (rule 4: asset exists?) then (no)
+  :**DENY "no_asset"**\n(404 at route level);
+  stop
+else (yes)
+endif
+if (rule 5: action is "ingest"?) then (yes)
+  if (rule 5a: cert-bound asset ==\ngateway_asset == asset.id?) then (no)
+    :**DENY "wrong_asset"**\n(403 on /v1/ingest);
+    stop
+  else (yes)
+    :ALLOW "ok"\npublish for its one asset;
+    stop
+  endif
+else (human action)
+endif
+if (rule 6: sensitive action\n{grant, revoke, offer, cancel,\naccept, enroll}?) then (yes)
+  if (rule 6a: MFA fresh?) then (no)
+    :**DENY "stale_mfa"**\nchecked BEFORE ownership on purpose:\na stale session learns nothing\nabout who owns the asset;
+    stop
+  else (yes)
+  endif
+else (not sensitive)
+endif
+if (rule 7: action is "enroll"?) then (yes)
+  if (rule 7a: asset unowned?) then (no)
+    :**DENY "already_enrolled"**;
+    stop
+  else (yes)
+    :ALLOW "ok"\nowner := claimant, epoch := 1\ncode consumed (checked by caller);
+    stop
+  endif
+else (not enroll)
+endif
+if (rule 8: action is "accept"?) then (yes)
+  if (rule 8a: stored offer is pending,\nthis asset, this epoch, from the\ncurrent owner, unexpired, names\nthis subject (not the owner)?) then (no)
+    :**DENY "not_named_buyer"**\nbuyer identity always comes from\nthe stored offer, never a request;
+    stop
+  else (yes)
+    :ALLOW "ok"\n-> AcceptTransferTransaction;
+    stop
+  endif
+else (not accept)
+endif
+if (rule 9: owner-only action\n{grant, revoke, offer, cancel,\nread_audit}?) then (yes)
+  if (rule 9a: subject is current owner\n(user_id == asset.owner_id)?) then (no)
+    :**DENY "no_grant"**\n(403 forbidden);
+    stop
+  else (yes)
+    :ALLOW "ok";
+    stop
+  endif
+else (a read)
+endif
+if (rule 10a: subject is current owner?) then (yes)
+  :ALLOW "ok"\nowner reads every signal at epoch n;
+  stop
+else (not owner)
+endif
+if (rule 10b: signal named?) then (no)
+  :**DENY "no_grant"**;
+  stop
+else (yes)
+endif
+if (rule 10c: some grant has\nasset_id match AND grantee match\nAND grant.epoch == asset.epoch\nAND not_before <= now <= not_after\nAND signal in grant.signals\nAND mode in grant.modes?) then (yes)
+  :ALLOW "ok"\nread limited to granted\nsignal + mode at epoch n\n(stored rows also filtered by epoch);
+  stop
+else (no)
+  :**DENY "no_grant"**\n(403 forbidden; reason -> audit log);
+  stop
+endif
+@enduml

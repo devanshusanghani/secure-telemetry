@@ -1,0 +1,73 @@
+@startuml 06-seq-read-allowed-denied
+' Sequence: allowed read + the five denied reads (docs/sysml/06-sequences.sysml views 3-4)
+skinparam monochrome true
+skinparam shadowing false
+skinparam sequence {
+  ActorBackgroundColor White
+  ActorBorderColor Black
+  LifeLineBorderColor Black
+  ParticipantBackgroundColor White
+  ParticipantBorderColor Black
+  ArrowColor Black
+}
+
+title Reads through the PDP — one allow, five denials (secure_telemetry/api.py checked_read + pdp.py)
+
+actor "Owner" as O
+actor "Outsider\n(no session)" as X
+actor "Dealer\n(org label only)" as D
+actor "Service grantee" as S
+participant "ReaderApi :9443\n(api.py)" as API
+participant "PDP\ndecide()" as PDP
+participant "AuditLog" as AUD
+database "EncryptedStore\n(epoch-filtered rows)" as DB
+
+== allowed read (owner) ==
+O -> API : GET /v1/assets/A-ENG-45/telemetry?signal=engine_speed\nBearer <owner session>
+API -> PDP : decide(owner, read_stored, asset,\ngrants, signal="engine_speed")
+PDP --> API : allow "ok" (rule 10a: is_owner at epoch n)
+API -> DB : load_samples(asset, epoch n,\nsignal, window <= 24 h, limit 10 000)\neach envelope opened with its own AAD
+DB --> API : samples
+API --> O : **200** {asset_id, epoch, samples}
+
+== denied 1: outsider (no / bad token) ==
+X -> API : GET /v1/assets/A-ENG-45/telemetry\n(no Bearer)
+API --> X : **401 {"error":"unauthenticated"}**\n(decide rule 1)
+
+== denied 2: dealer — the Kia scenario ==
+D -> API : GET /v1/assets/A-ENG-45/telemetry?signal=engine_speed\nBearer <dealer session>
+API -> PDP : decide(dealer, read_stored, ...)\norg "dealer" is NOT an input
+PDP --> API : **deny "no_grant"** (not owner, no grant)
+API -> AUD : deny "no_grant"  (reason to the audit log only)
+API --> D : **403 {"error":"forbidden"}**\nsame body for every denial
+
+== denied 3: wrong signal (grant scope) ==
+S -> API : GET .../telemetry?signal=fuel_level\n(granted {engine_speed, coolant_temp})
+API -> PDP : decide(service, read_stored, ...\nsignal="fuel_level")
+PDP --> API : deny "no_grant" (signal not in grant.signals)
+API -> AUD : deny "no_grant"
+API --> S : **403 {"error":"forbidden"}**
+
+== denied 4: cross-asset ==
+S -> API : GET /v1/assets/A-DET-46/telemetry?signal=engine_speed\n(grant is for A-ENG-45 only)
+API -> PDP : decide(service, read_stored, A-DET-46, grants)
+PDP --> API : deny "no_grant" (grants are per asset+epoch)
+API -> AUD : deny "no_grant"
+API --> S : **403 {"error":"forbidden"}**
+note over PDP : for a gateway the same rule is\n"wrong_asset" on ingest (403)
+
+== denied 5: after revoke ==
+S -> API : GET /v1/assets/A-ENG-45/telemetry?signal=engine_speed\n(owner deleted the grant a second ago)
+API -> PDP : decide(service, read_stored, ...)
+PDP --> API : deny "no_grant" (row deleted, nothing cached)
+API -> AUD : deny "no_grant"
+API --> S : **403 {"error":"forbidden"}**
+
+note over O,AUD
+  tests/integration/test_api.py::test_reads_filtered_to_granted_signals,
+  test_cross_asset_read_403, test_dealer_and_manufacturer_default_403,
+  test_unauthenticated_401;
+  tests/acceptance/test_stakeholder_scenarios.py::
+  test_acc_dealer_cannot_take_over, test_acc_service_sees_only_service_signals
+end note
+@enduml
