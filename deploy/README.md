@@ -49,7 +49,7 @@ cd -
 bash deploy/smoke.sh
 # e2e + conformance from a dev venv (the service venv has no test tools)
 python3 -m venv ~/st-dev && ~/st-dev/bin/pip install -q -r requirements-dev.txt
-ST_BASE_URL=https://127.0.0.1:9443 ST_CA=/etc/secure-telemetry/server/ca.pem \
+ST_BASE_URL=https://127.0.0.1:9443 ST_CA=/etc/secure-telemetry/ca.pem \
   ~/st-dev/bin/python -m pytest -m "e2e or conformance" tests
 ```
 

@@ -79,3 +79,26 @@ def test_documented_deploy_steps_are_runnable_as_tsrv() -> None:
     # C: e2e runs from a dev venv that has pytest, not the service venv.
     assert "venv/bin/python -m pytest" not in readme
     assert "requirements-dev.txt" in readme
+
+
+def test_deployed_code_is_root_owned_and_tracked_files_only() -> None:
+    """The services import from /opt/secure-telemetry/app; its owner must not be the checkout user."""
+    deploy = (ROOT / "deploy" / "deploy.sh").read_text(encoding="utf-8")
+    assert "--chown=root:root" in deploy
+    assert '-C "$REPO" archive HEAD' in deploy  # only tracked files are deployed
+
+
+def test_public_ca_is_readable_by_operators_and_smoke_uses_it() -> None:
+    deploy = (ROOT / "deploy" / "deploy.sh").read_text(encoding="utf-8")
+    smoke = (ROOT / "deploy" / "smoke.sh").read_text(encoding="utf-8")
+    assert 'install -m 0644 -o root -g root "$SECRETS/ca.pem" "$ETC/ca.pem"' in deploy
+    assert "/etc/secure-telemetry/ca.pem" in smoke
+
+
+def test_smoke_negative_checks_assert_the_specific_refusal() -> None:
+    """'! cmd' passes on any failure (wrong port, unreadable CA); refusals must be specific."""
+    smoke = (ROOT / "deploy" / "smoke.sh").read_text(encoding="utf-8")
+    assert "alert protocol version" in smoke  # TLS 1.2 refused as a version, not a random error
+    assert "certificate required" in smoke  # ingest refuses for lack of a client cert
+    assert "%{http_code}" in smoke and "000" in smoke  # plaintext: no HTTP response at all
+    assert smoke.count("-tls1_3") >= 2  # a positive TLS 1.3 control on both ports

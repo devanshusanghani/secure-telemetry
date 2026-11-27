@@ -31,8 +31,12 @@ install -d -m 0750 -o tsrv -g tsrv "$ETC/server/gateway-certs"
 install -d -m 0700 -o tsrv -g tsrv "$VAR"
 
 step "code and virtualenv (Python $(python3 -V 2>&1 | cut -d' ' -f2))"
-rsync -a --delete --exclude '.git' --exclude 'CAN_Data' --exclude 'Documents' \
-  --exclude 'AI Documents' --exclude '.superpowers' --exclude '__pycache__' "$REPO/" "$OPT/app/"
+# Deploy only tracked files (git archive: no captures, local DBs or keys from the
+# checkout), owned by root so the checkout user cannot change code that tsrv runs.
+STAGE="$(mktemp -d)"
+git -c safe.directory="$REPO" -C "$REPO" archive HEAD | tar -x -C "$STAGE"
+rsync -a --delete --chown=root:root --chmod=D755,F644 "$STAGE/" "$OPT/app/"
+rm -rf -- "$STAGE"
 [ -x "$OPT/venv/bin/python" ] || python3 -m venv "$OPT/venv"
 if [ -n "${ST_WHEELS:-}" ]; then
   "$OPT/venv/bin/pip" install -q --no-index --find-links "$ST_WHEELS" -r "$OPT/app/requirements.txt"
@@ -41,6 +45,7 @@ else
 fi
 
 step "server keys and certificates"
+install -m 0644 -o root -g root "$SECRETS/ca.pem" "$ETC/ca.pem"   # public; smoke/e2e read it
 install -m 0644 -o tsrv -g tsrv "$SECRETS/ca.pem" "$SECRETS/server.pem" "$ETC/server/"
 install -m 0600 -o tsrv -g tsrv "$SECRETS/server-key.pem" "$ETC/server/"
 # The policy is owned by the server once register-asset has written to it.

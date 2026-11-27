@@ -1,6 +1,6 @@
 """End-to-end checks against the deployed services (run on daily-server).
 
-    ST_BASE_URL=https://127.0.0.1:9443 ST_CA=/etc/secure-telemetry/server/ca.pem \
+    ST_BASE_URL=https://127.0.0.1:9443 ST_CA=/etc/secure-telemetry/ca.pem \
         pytest -m "e2e or conformance"
 """
 
