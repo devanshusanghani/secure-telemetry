@@ -31,33 +31,100 @@ class _Body(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
 
+_NAME = Field(max_length=64)
+_CODE = Field(max_length=16)
+
+
 class LoginBody(_Body):
-    username: str
-    password: str
+    username: str = _NAME
+    password: str = Field(max_length=1024)
 
 
 class MfaBody(_Body):
-    mfa_token: str
-    code: str
+    mfa_token: str = Field(max_length=128)
+    code: str = _CODE
 
 
 class ReauthBody(_Body):
-    code: str
+    code: str = _CODE
 
 
 class GrantBody(_Body):
-    grantee: str
-    signals: list[str] = Field(min_length=1, max_length=20)
+    grantee: str = _NAME
+    signals: list[Annotated[str, Field(max_length=64)]] = Field(min_length=1, max_length=20)
     modes: list[Literal["stored", "live"]] = Field(min_length=1, max_length=2)
     not_after: float
 
 
 class EnrollBody(_Body):
-    code: str
+    code: str = Field(max_length=128)
 
 
 class TransferBody(_Body):
-    buyer: str
+    buyer: str = _NAME
+
+
+MAX_REQUEST_BYTES = 65_536  # every API body is tiny; refuse anything larger before parsing
+
+
+class _TooLarge(Exception):
+    pass
+
+
+class RequestGuard:
+    """Outermost ASGI guard for the human API.
+
+    - refuses bodies over MAX_REQUEST_BYTES (declared or streamed) with 413;
+    - turns any exception that would escape the app into a 500 JSON body, so
+      uvicorn never logs a traceback (paths, SQL, values) for a client request.
+    """
+
+    def __init__(self, app: Any, max_body: int = MAX_REQUEST_BYTES) -> None:
+        self.app, self.max_body = app, max_body
+
+    @staticmethod
+    async def _json(send: Any, status: int, code: str) -> None:
+        body = json.dumps({"error": code}).encode()
+        await send({"type": "http.response.start", "status": status,
+                    "headers": [(b"content-type", b"application/json"),
+                                (b"content-length", str(len(body)).encode())]})
+        await send({"type": "http.response.body", "body": body})
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        declared = dict(scope.get("headers") or []).get(b"content-length")
+        if declared is not None and (not declared.isdigit() or int(declared) > self.max_body):
+            await self._json(send, 413, "too_large")
+            return
+        received = 0
+        started = False
+
+        async def guarded_receive() -> Any:
+            nonlocal received
+            message = await receive()
+            if message.get("type") == "http.request":
+                received += len(message.get("body", b""))
+                if received > self.max_body:
+                    raise _TooLarge
+            return message
+
+        async def tracking_send(message: Any) -> None:
+            nonlocal started
+            if message.get("type") == "http.response.start":
+                started = True
+            await send(message)
+
+        try:
+            await self.app(scope, guarded_receive, tracking_send)
+        except _TooLarge:
+            if not started:
+                await self._json(send, 413, "too_large")
+        except Exception as exc:  # noqa: BLE001 - nothing escapes to the server log
+            log.error("API request failed (%s)", type(exc).__name__)
+            if not started:
+                await self._json(send, 500, "internal")
 
 
 def _error(status: int, code: str) -> JSONResponse:
@@ -90,6 +157,7 @@ def create_app(
 ) -> FastAPI:
     """Build the human API. Each request gets a fresh, promptly closed DB connection."""
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url="/v1/openapi.json")
+    app.add_middleware(RequestGuard)
     cipher = SampleCipher(row_key)
 
     def connection() -> Iterator[Any]:
@@ -369,6 +437,9 @@ def create_app(
         identity: tuple[Subject, str] = Depends(authenticated),
         conn: Any = Depends(connection),
     ) -> dict[str, Any]:
-        return {"events": ownership.audit_for(conn, identity[0], asset_id, clock())}
+        cap = ownership.AUDIT_VIEW_LIMIT
+        events = ownership.audit_for(conn, identity[0], asset_id, clock(), limit=cap + 1)
+        truncated = len(events) > cap
+        return {"events": events[-cap:], "truncated": truncated}
 
     return app

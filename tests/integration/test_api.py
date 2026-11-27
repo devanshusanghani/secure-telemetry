@@ -413,3 +413,85 @@ def test_grant_listing_hides_other_epochs(api_env: ApiEnv) -> None:
     conn.close()
     listed = api_env.client.get("/v1/assets/A-ENG-45/grants", headers=owner).json()
     assert listed == []
+
+
+def test_route_exception_does_not_escape_the_app(
+    api_env: ApiEnv, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An exception that escapes the ASGI app is what makes uvicorn log a traceback."""
+    headers = login(api_env, "owner")
+
+    def explode(*_args, **_kwargs):
+        raise RuntimeError("SECRET-SQL-DETAIL")
+
+    monkeypatch.setattr(storage, "load_samples", explode)
+    strict = TestClient(
+        create_app(api_env.db_path, api_env.db_key, api_env.row_key, api_env.clock),
+        raise_server_exceptions=True,
+    )
+    response = strict.get(
+        "/v1/assets/A-ENG-45/telemetry", headers=headers, params=[("signal", "engine_speed")]
+    )
+    assert response.status_code == 500 and response.json() == {"error": "internal"}
+
+
+def test_oversized_request_body_refused_before_parsing(api_env: ApiEnv) -> None:
+    big = {"username": "owner", "password": "A" * 200_000}
+    response = api_env.client.post("/v1/auth/login", json=big)
+    assert response.status_code == 413 and response.json() == {"error": "too_large"}
+
+
+def test_overlong_fields_are_400(api_env: ApiEnv) -> None:
+    response = api_env.client.post(
+        "/v1/auth/login", json={"username": "owner", "password": "A" * 5000}
+    )
+    assert response.status_code == 400 and response.json() == {"error": "bad_request"}
+
+
+def test_parallel_authenticated_reads_and_writes_never_500(api_env: ApiEnv, pki) -> None:
+    """Real uvicorn, real sessions: every request writes (last_seen, audit), some take
+    BEGIN IMMEDIATE (grants). Overlap must queue on the busy timeout, never 500."""
+    owner = login(api_env, "owner")
+    pki.server_key.chmod(0o600)
+    port = _free_port()
+    server = build_server(
+        "127.0.0.1", port, pki.server_cert, pki.server_key,
+        api_env.db_path, api_env.db_key, api_env.row_key,
+    )
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    deadline = time.time() + 10
+    while not server.started and time.time() < deadline:
+        time.sleep(0.02)
+    statuses: list[int] = []
+    lock = threading.Lock()
+    calls = [
+        ("GET", "/v1/assets/A-ENG-45/telemetry?signal=engine_speed", owner, None),
+        ("GET", "/v1/assets/A-ENG-45/latest?signal=coolant_temp", owner, None),
+        ("GET", "/v1/assets/A-ENG-45/grants", owner, None),
+        ("GET", "/v1/assets/A-ENG-45/audit", owner, None),
+    ]
+
+    def client(i: int) -> None:
+        ctx = ssl.create_default_context(cafile=str(pki.ca_cert))
+        for j in range(12):
+            method, path, headers, body = calls[(i + j) % len(calls)]
+            conn = http.client.HTTPSConnection("localhost", port, context=ctx, timeout=20)
+            conn.request(method, path, body=body, headers=headers)
+            status = conn.getresponse().status
+            conn.close()
+            with lock:
+                statuses.append(status)
+
+    try:
+        workers = [threading.Thread(target=client, args=(i,)) for i in range(8)]
+        for w in workers:
+            w.start()
+        for w in workers:
+            w.join(120)
+    finally:
+        server.should_exit = True
+        thread.join(10)
+    assert len(statuses) == 96
+    assert 500 not in statuses, {s: statuses.count(s) for s in set(statuses)}
+    assert set(statuses) == {200}, {s: statuses.count(s) for s in set(statuses)}
