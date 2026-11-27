@@ -317,3 +317,21 @@ def test_limit_keeps_newest_samples_oldest_first(tmp_path: Path, db_key: Path, r
     got = load_samples(conn, cipher, "A-ENG-45", 1, {"engine_speed"}, 0, 2e9, limit=3)
     assert [s.capture_ts for s in got] == [103.0, 104.0, 105.0]
     conn.close()
+
+
+def test_audit_rejects_insert_or_replace(tmp_path: Path, db_key: Path) -> None:
+    """REPLACE deletes the old row without firing DELETE triggers; it must be refused too."""
+    conn = connect(tmp_path / "t.db", db_key)
+    conn.execute(
+        "INSERT INTO audit(id, ts, actor, action, asset_id, outcome, reason) "
+        "VALUES (1, 1, 'a', 'grant', 'A-1', 'deny', 'no_grant')"
+    )
+    conn.commit()
+    with pytest.raises(sqlcipher.DatabaseError):
+        conn.execute(
+            "INSERT OR REPLACE INTO audit(id, ts, actor, action, asset_id, outcome, reason) "
+            "VALUES (1, 1, 'a', 'grant', 'A-1', 'allow', 'forged')"
+        )
+    conn.rollback()
+    assert conn.execute("SELECT outcome FROM audit WHERE id=1").fetchone()[0] == "deny"
+    conn.close()

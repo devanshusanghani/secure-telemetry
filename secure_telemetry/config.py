@@ -5,6 +5,7 @@ distinct, and (on POSIX) be private to their owner. Errors name the *role*
 of the file, never its path or contents.
 """
 
+import hmac
 import logging
 import os
 from collections.abc import Mapping
@@ -36,8 +37,12 @@ def check_key_files(files: Mapping[str, Path]) -> None:
         resolved[role] = candidate.resolve()
 
     for role_a, role_b in combinations(files, 2):
-        if resolved[role_a] == resolved[role_b]:
+        a, b = resolved[role_a], resolved[role_b]
+        same_inode = (a.stat().st_dev, a.stat().st_ino) == (b.stat().st_dev, b.stat().st_ino)
+        if a == b or same_inode:  # same path, symlink or hard link
             raise ConfigError(f"{role_a} and {role_b} must be different files")
+        if hmac.compare_digest(a.read_bytes(), b.read_bytes()):  # a byte copy of one key
+            raise ConfigError(f"{role_a} and {role_b} must hold different keys")
 
     if os.name == "nt":
         _warn_once()

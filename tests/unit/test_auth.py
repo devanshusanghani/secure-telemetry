@@ -306,3 +306,45 @@ def test_concurrent_wrong_passwords_cannot_exceed_lockout(tmp_path: Path) -> Non
 
     assert results.count("unauthenticated") <= 5
     assert results.count("rate_limited") >= 15
+
+
+@pytest.mark.unit
+def test_password_lockout_does_not_end_existing_sessions(conn: sqlite3.Connection) -> None:
+    """Anyone can type 5 wrong passwords; that must not log the real user out."""
+    create_user(conn, "alice", PASSWORD, "individual")
+    token = _login(conn)
+    for i in range(5):
+        with pytest.raises(AuthError):
+            begin_login(conn, "alice", "wrong password", NOW + 1 + i)
+    assert resolve_session(conn, token, NOW + 10) is not None
+
+
+@pytest.mark.unit
+def test_stolen_session_guesses_are_bounded_even_if_owner_keeps_logging_in(
+    conn: sqlite3.Connection,
+) -> None:
+    """The reauth limit is per session: the owner's successful logins do not refill it."""
+    create_user(conn, "alice", PASSWORD, "individual")
+    stolen = _login(conn)
+    t = NOW + 60
+    for _round in range(2):
+        for _ in range(3):
+            t += 1
+            with pytest.raises(AuthError):
+                reauth(conn, stolen, _wrong_code(conn, t), t)
+        t += 31  # the owner logs in again on a fresh TOTP step, resetting the account counter
+        _login(conn, now=t)
+    assert resolve_session(conn, stolen, t + 1) is None
+
+
+@pytest.mark.unit
+def test_pending_mfa_challenges_do_not_accumulate(conn: sqlite3.Connection) -> None:
+    from secure_telemetry import auth as auth_module
+
+    create_user(conn, "alice", PASSWORD, "individual")
+    auth_module._PENDING_MFA.clear()
+    for i in range(20):
+        begin_login(conn, "alice", PASSWORD, NOW + i)
+    assert len(auth_module._PENDING_MFA) == 1  # one live challenge per user
+    begin_login(conn, "alice", PASSWORD, NOW + 1000)  # earlier ones expired
+    assert len(auth_module._PENDING_MFA) == 1

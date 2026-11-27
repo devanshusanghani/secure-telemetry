@@ -24,6 +24,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from typing import Any
 
 from secure_telemetry import auth, db, ownership
 from secure_telemetry.model import Subject
@@ -47,11 +48,23 @@ def _admin_subject(conn: object, username: str) -> tuple[Subject, str]:
     return subject, token
 
 
-def _write_policy(path: Path, fp: str, asset: str) -> None:
+def _load_policy_for(path: Path, fp: str, asset: str) -> dict[str, Any]:
+    """Read the policy and refuse a certificate bound to another asset.
+
+    Called BEFORE register_asset, so a refused binding never replaces an
+    asset's outstanding enrollment code.
+    """
     doc = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {"clients": {}}
+    if not isinstance(doc, dict) or not isinstance(doc.get("clients"), dict):
+        raise SystemExit("access policy file is malformed")
     current = doc["clients"].get(fp)
     if current is not None and current.get("asset") != asset:
         raise SystemExit("this gateway certificate is already bound to another asset")
+    return doc
+
+
+def _write_policy(path: Path, fp: str, asset: str) -> None:
+    doc = _load_policy_for(path, fp, asset)
     doc["clients"][fp] = {"actions": ["publish", "health"], "asset": asset}
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".policy-")
     with os.fdopen(fd, "w", encoding="utf-8") as fh:
@@ -106,6 +119,7 @@ def main(argv: list[str]) -> None:
                 print(f"user {a.username} created. Authenticator URI (shown once):\n{uri}")
             elif a.cmd == "register-asset":
                 der = ssl.PEM_cert_to_DER_cert(a.gateway_cert.read_text(encoding="ascii"))
+                _load_policy_for(a.policy, fingerprint(der), a.asset)  # refuse before any write
                 code = ownership.register_asset(conn, admin, a.asset, time.time())
                 _write_policy(a.policy, fingerprint(der), a.asset)
                 print(f"asset {a.asset} registered; gateway bound in {a.policy}")

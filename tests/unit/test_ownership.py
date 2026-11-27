@@ -204,3 +204,51 @@ def test_owner_reads_audit_others_cannot(world) -> None:
     assert any(e["action"] == "enroll" for e in events)
     with pytest.raises(Denied):
         audit_for(conn, person(ids["dealer"]), ASSET, T0 + 1)
+
+
+@pytest.mark.unit
+def test_buyer_does_not_see_previous_owners_audit(world) -> None:
+    """After a sale the audit view starts at the new epoch: the seller's history stays private."""
+    conn, ids = _enrolled(world)
+    create_grant(conn, person(ids["owner"]), ASSET, "service", {"engine_speed"}, {Mode.STORED},
+                 T0 + 3600, T0)
+    with pytest.raises(Denied):
+        offer_transfer(conn, person(ids["dealer"]), ASSET, "dealer", T0 + 1)
+    tid = offer_transfer(conn, person(ids["owner"]), ASSET, "buyer", T0 + 2)
+    accept_transfer(conn, person(ids["buyer"], T0 + 3), tid, T0 + 3)
+    events = audit_for(conn, person(ids["buyer"], T0 + 4), ASSET, T0 + 4)
+    assert {e["actor"] for e in events} == {"buyer"}
+    assert [e["action"] for e in events][:1] == ["accept"]
+
+
+@pytest.mark.unit
+def test_audit_view_is_capped_to_newest(world) -> None:
+    conn, ids = _enrolled(world)
+    for i in range(5):
+        with pytest.raises(Denied):
+            offer_transfer(conn, person(ids["dealer"]), ASSET, "dealer", T0 + 1 + i)
+    events = audit_for(conn, person(ids["owner"], T0 + 10), ASSET, T0 + 10, limit=3)
+    assert len(events) == 3
+    assert events == sorted(events, key=lambda e: e["ts"])
+    assert events[-1]["action"] == "read_audit"  # the newest row is this read itself
+
+
+@pytest.mark.unit
+def test_accept_is_audited_in_the_same_transaction(world, monkeypatch) -> None:
+    """If the audit insert fails, the transfer must not have happened."""
+    conn, ids = _enrolled(world)
+    tid = offer_transfer(conn, person(ids["owner"]), ASSET, "buyer", T0)
+    import secure_telemetry.ownership as own
+
+    real = own._audit
+
+    def failing(conn_, subject, action, *a, **k):  # type: ignore[no-untyped-def]
+        if action.value == "accept":
+            raise RuntimeError("audit write failed")
+        return real(conn_, subject, action, *a, **k)
+
+    monkeypatch.setattr(own, "_audit", failing)
+    with pytest.raises(RuntimeError):
+        accept_transfer(conn, person(ids["buyer"], T0 + 5), tid, T0 + 5)
+    state, _ = load_decision_inputs(conn, ASSET, person(ids["owner"]))
+    assert state is not None and state.owner_id == ids["owner"] and state.epoch == 1

@@ -369,25 +369,41 @@ def accept_transfer(conn: sqlite3.Connection, buyer: Subject, transfer_id: int, 
         )
         _clear_grants(conn, asset.id)
         conn.execute("UPDATE transfers SET status='accepted' WHERE id=?", (transfer_id,))
-        conn.commit()
+        # The audit row is part of the same transaction (_audit commits it all).
+        _audit(conn, buyer, Action.ACCEPT, asset.id, True, "ok", now)
     except Denied:
         raise
     except BaseException:
         conn.rollback()
         raise
-    _audit(conn, buyer, Action.ACCEPT, asset.id, True, "ok", now)
+
+
+AUDIT_VIEW_LIMIT = 1000
 
 
 def audit_for(
-    conn: sqlite3.Connection, owner: Subject, asset_id: str, now: float
+    conn: sqlite3.Connection,
+    owner: Subject,
+    asset_id: str,
+    now: float,
+    limit: int = AUDIT_VIEW_LIMIT,
 ) -> list[dict[str, Any]]:
+    """The newest ``limit`` audit events of the current ownership epoch, oldest first.
+
+    Events from before the current epoch began (a previous owner's history,
+    their grantees and readers) are not shown to the new owner.
+    """
     asset = _asset(conn, asset_id)
     d = _check(conn, owner, Action.READ_AUDIT, asset, now)
-    if not d.allow:
+    if not d.allow or asset is None:
         raise _refuse(conn, owner, Action.READ_AUDIT, asset_id, d.reason, now)
     _audit(conn, owner, Action.READ_AUDIT, asset_id, True, "ok", now)
     rows = conn.execute(
-        "SELECT ts, actor, action, outcome, reason FROM audit WHERE asset_id=? ORDER BY id",
-        (asset_id,),
+        "SELECT ts, actor, action, outcome, reason FROM audit "
+        "WHERE asset_id=? AND ts >= COALESCE("
+        "  (SELECT started_at FROM epochs WHERE asset_id=? AND epoch=?), 0) "
+        "ORDER BY id DESC LIMIT ?",
+        (asset_id, asset_id, asset.epoch, max(1, int(limit))),
     ).fetchall()
+    rows.reverse()
     return [dict(zip(("ts", "actor", "action", "outcome", "reason"), r, strict=True)) for r in rows]

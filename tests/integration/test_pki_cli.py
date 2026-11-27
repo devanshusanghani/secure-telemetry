@@ -216,3 +216,28 @@ def test_register_asset_writes_policy_and_prints_code(server_files, tmp_path: Pa
         "actions": ["publish", "health"],
         "asset": "A-ENG-45",
     }
+
+
+def test_register_asset_checks_the_policy_before_touching_the_database(
+    server_files, tmp_path: Path
+) -> None:
+    """A certificate already bound elsewhere is refused BEFORE a new enrollment code is issued."""
+    ca = tmp_path / "ca"
+    run("deploy/pki/make_ca.py", "--out", str(ca))
+    run("deploy/pki/make_leaf.py", "--ca", str(ca), "--name", "gw", "--kind", "gateway",
+        "--out", str(tmp_path))
+    cli(server_files, "bootstrap-admin", "--username", "admin",
+        stdin="correct horse battery staple\n")
+    der = ssl.PEM_cert_to_DER_cert((tmp_path / "gw.pem").read_text())
+    server_files["policy"].write_text(json.dumps({"clients": {
+        fingerprint(der): {"actions": ["publish", "health"], "asset": "A-ENG-45"}}}))
+    r = cli(server_files, "--admin", "admin", "register-asset", "--asset", "A-BRK-51",
+            "--gateway-cert", str(tmp_path / "gw.pem"), "--policy", str(server_files["policy"]),
+            stdin=_admin_session_input(server_files))
+    assert r.returncode != 0
+    assert "enrollment code" not in r.stdout
+    from secure_telemetry import db as _db
+
+    conn = _db.connect(server_files["db"], server_files["db_key"])
+    assert conn.execute("SELECT count(*) FROM assets WHERE id='A-BRK-51'").fetchone()[0] == 0
+    conn.close()

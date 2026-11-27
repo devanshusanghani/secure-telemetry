@@ -95,7 +95,9 @@ def create_user(
     return user_id, uri
 
 
-def _reserve_attempt(conn: sqlite3.Connection, user_id: int, now: float) -> None:
+def _reserve_attempt(
+    conn: sqlite3.Connection, user_id: int, now: float, *, end_sessions: bool = True
+) -> None:
     """Count one password/TOTP attempt BEFORE verifying it, atomically.
 
     The counter is reserved under BEGIN IMMEDIATE so concurrent guesses cannot
@@ -116,7 +118,7 @@ def _reserve_attempt(conn: sqlite3.Connection, user_id: int, now: float) -> None
             conn.commit()
             raise AuthError("rate_limited")
         if failed >= LOCKOUT_FAILURES:
-            _lock(conn, user_id, now)
+            _lock(conn, user_id, now, end_sessions=end_sessions)
             conn.commit()
             raise AuthError("rate_limited")
         conn.execute("UPDATE users SET failed = failed + 1 WHERE id = ?", (user_id,))
@@ -128,19 +130,28 @@ def _reserve_attempt(conn: sqlite3.Connection, user_id: int, now: float) -> None
         raise
 
 
-def _lock(conn: sqlite3.Connection, user_id: int, now: float) -> None:
+def _lock(conn: sqlite3.Connection, user_id: int, now: float, *, end_sessions: bool) -> None:
+    """Block new logins for LOCKOUT_SECONDS.
+
+    Sessions end only when the lock comes from TOTP guessing (the attacker
+    already has the password or a session). A lock reached through wrong
+    passwords needs no credential at all, so it must not log the real user out.
+    """
     conn.execute(
         "UPDATE users SET failed = 0, locked_until = ? WHERE id = ?",
         (now + LOCKOUT_SECONDS, user_id),
     )
-    conn.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
+    if end_sessions:
+        conn.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
 
 
-def _attempt_failed(conn: sqlite3.Connection, user_id: int, now: float) -> None:
+def _attempt_failed(
+    conn: sqlite3.Connection, user_id: int, now: float, *, end_sessions: bool = True
+) -> None:
     """After a failed verification: lock once the reserved count reaches the limit."""
     row = conn.execute("SELECT failed FROM users WHERE id = ?", (user_id,)).fetchone()
     if row is not None and int(row[0]) >= LOCKOUT_FAILURES:
-        _lock(conn, user_id, now)
+        _lock(conn, user_id, now, end_sessions=end_sessions)
     conn.commit()
 
 
@@ -175,18 +186,23 @@ def begin_login(
 
     user_id = int(row[0])
     password_hash = str(row[1])
-    _reserve_attempt(conn, user_id, now)
+    _reserve_attempt(conn, user_id, now, end_sessions=False)
 
     password_ok: bool = False
     with contextlib.suppress(VerifyMismatchError, VerificationError):
         password_ok = bool(_PASSWORD_HASHER.verify(password_hash, password))
 
     if not password_ok:
-        _attempt_failed(conn, user_id, now)
+        _attempt_failed(conn, user_id, now, end_sessions=False)
         raise AuthError("unauthenticated")
     _password_ok(conn, user_id)
     token = secrets.token_urlsafe(32)
     with _PENDING_MFA_LOCK:
+        # One live challenge per user, and expired ones are dropped, so the
+        # table cannot grow without bound.
+        for key, (uid, expires) in list(_PENDING_MFA.items()):
+            if uid == user_id or expires < now:
+                del _PENDING_MFA[key]
         _PENDING_MFA[_token_hash(token)] = (user_id, now + MFA_TOKEN_SECONDS)
     return token
 
@@ -260,6 +276,16 @@ def reauth(conn: sqlite3.Connection, token: str, code: str, now: float) -> None:
         raise AuthError("unauthenticated")
     step = _matched_totp_step(str(row[0]), code, now)
     if step is None or step <= int(row[1]):
+        # Per-session limit as well: the owner's own successful logins reset the
+        # account counter, but never this session's.
+        conn.execute(
+            "UPDATE sessions SET reauth_failures = reauth_failures + 1 WHERE token_hash = ?",
+            (token_hash,),
+        )
+        conn.execute(
+            "DELETE FROM sessions WHERE token_hash = ? AND reauth_failures >= ?",
+            (token_hash, LOCKOUT_FAILURES),
+        )
         _attempt_failed(conn, subject.user_id, now)
         raise AuthError("unauthenticated")
 

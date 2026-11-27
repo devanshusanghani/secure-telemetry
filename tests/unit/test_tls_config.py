@@ -188,3 +188,24 @@ def test_contexts_pin_tls13_and_verify(pki) -> None:
 def test_client_key_without_cert_rejected(pki) -> None:
     with pytest.raises(ConfigError):
         client_context(pki.ca_cert, None, pki.client_key)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX inode semantics")
+def test_hardlinked_or_copied_key_refused(tmp_path: Path) -> None:
+    """Different paths, same key: a hard link or a byte copy of K_db as K_row is refused."""
+    import secrets as _secrets
+
+    from secure_telemetry.config import ConfigError, check_key_files
+
+    db_key = tmp_path / "k_db.bin"
+    db_key.write_bytes(_secrets.token_bytes(32))
+    db_key.chmod(0o600)
+    linked = tmp_path / "k_row_link.bin"
+    os.link(db_key, linked)
+    with pytest.raises(ConfigError, match="different files"):
+        check_key_files({"db_key": db_key, "row_key": linked})
+    copied = tmp_path / "k_row_copy.bin"
+    copied.write_bytes(db_key.read_bytes())
+    copied.chmod(0o600)
+    with pytest.raises(ConfigError, match="different keys"):
+        check_key_files({"db_key": db_key, "row_key": copied})
