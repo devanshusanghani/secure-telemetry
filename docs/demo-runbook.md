@@ -25,7 +25,7 @@ another user on daily-server could see them with `ps`. `printf` and `read` are
 shell builtins and start no process.
 
 ```bash
-CA=/etc/secure-telemetry/server/ca.pem
+CA=/etc/secure-telemetry/ca.pem
 API=https://127.0.0.1:9443/v1
 q() { local v=${1//\\/\\\\}; printf '%s' "${v//\"/\\\"}"; }   # escape for a curl config string
 j() { python3 -c "import json,sys; print(json.load(sys.stdin)[sys.argv[1]])" "$1"; }
@@ -118,7 +118,7 @@ call $BUYER POST /transfers/<N>/accept                                        # 
 call $OWNER GET "/assets/A-S01/latest?signal=engine_speed"                   # 403: old owner cut off
 call $SERVICE GET "/assets/A-S01/latest?signal=coolant_temp"                 # 403: old grant gone
 call $BUYER GET "/assets/A-S01/telemetry?signal=engine_speed"                # 200: only epoch-2 samples
-call $BUYER GET /assets/A-S01/audit                                           # the asset's events: allowed reads and denials, with reasons
+call $BUYER GET /assets/A-S01/audit                                           # this ownership epoch's events (from the accept on), with reasons
 ```
 Tests: `test_acc_transfer_cuts_off_old_parties`, `test_acc_buyer_cannot_see_previous_owner_history`,
 `test_replayed_accept_and_stale_session_fail`, `test_acc_stale_mfa_blocks_transfer_until_reauth`.

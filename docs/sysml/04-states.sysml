@@ -83,7 +83,8 @@ package States {
         state MfaPending {
             doc /* begin_login() verified the Argon2id password and issued a
                    single-use mfa_token, valid 120 s, process-local, never
-                   stored. Lockout: 5 failures -> 900 s (rate_limited). */
+                   stored. Lockout: 5 failed password or TOTP attempts -> 900 s
+                   (rate_limited); a TOTP-guessing lock also ends the sessions. */
             entry issueMfaToken;
         }
         state Active {
@@ -198,13 +199,17 @@ package States {
                    CERT_REQUIRED; certificate fingerprint resolved to an identity. */
         }
         state Stored {
-            doc /* 201 {"stored": n}: ingest_seq advanced (BEGIN IMMEDIATE); each
+            doc /* 201 {"stored": n}: ingest_seq advance and the samples commit in
+                   ONE BEGIN IMMEDIATE transaction (a failed store can be retried); each
                    sample stamped with the epoch in force at capture time
                    (epoch_at) and sealed with AAD asset|epoch|signal|seq|ts. */
             entry sealAndInsertRows;
         }
         state Rejected {
-            doc /* Uniform {"error": code}; reason also written to the audit log. */
+            doc /* Uniform {"error": code} (also for stdlib-level errors such as an
+                   unsupported method). Audited: wrong_asset (under the caller's own
+                   asset), a PDP deny and a replayed seq. Other rejections are logged
+                   only. */
             state badRequest400 {   // malformed JSON, wrong shape, unknown signal, ts outside window, > 2000 samples
             }
             state forbidden403 {    // unlisted cert, no publish action, cert asset != body asset (decide: wrong_asset)

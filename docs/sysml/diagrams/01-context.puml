@@ -68,7 +68,7 @@ UC10 ..> UC0 : <<include>>
 ' ---- attacker use cases (must all fail)
 rectangle "Attacker use cases (all denied)" #FFFFFF {
   usecase "DealerTakeover\n(Kia: no self-registration,\nno owner-only rights)" as A1
-  usecase "SpoofCanSource\n(SA 0x27 dropped,\ncounted)" as A2
+  usecase "InjectFromKnownMitmSa\n(SA 0x27 dropped, counted;\nspoofed legit SAs not detected)" as A2
   usecase "ReplayIngest\n(seq -> 409)" as A3
   usecase "CrossAssetRead\n(403 wrong_asset /\nno_grant)" as A4
   usecase "DowngradeTls\n(TLS 1.2 / plaintext\nrefused)" as A5

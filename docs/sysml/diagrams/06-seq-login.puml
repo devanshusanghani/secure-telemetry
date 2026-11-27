@@ -20,7 +20,7 @@ database "EncryptedStore\nsessions table\n(token stored hashed)" as DB
 
 C -> API : POST /v1/auth/login {username, password}
 API -> AUTH : begin_login()
-note over AUTH : unknown user and wrong password give the\nSAME 401 {"error":"unauthenticated"}\n(dummy Argon2 verify to keep timing);\n5 failures -> 900 s lockout (429 rate_limited)
+note over AUTH : unknown user and wrong password give the\nSAME 401 {"error":"unauthenticated"}\n(dummy Argon2 verify to keep timing);\n5 failed password or TOTP attempts -> 900 s lockout\n(429 rate_limited; wrong passwords never end sessions)
 AUTH --> C : 200 {mfa_token}\nsingle-use, 120 s, process-local only
 
 C -> API : POST /v1/auth/mfa {mfa_token, code}

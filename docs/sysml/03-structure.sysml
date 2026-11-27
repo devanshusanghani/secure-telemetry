@@ -101,7 +101,7 @@ package Structure {
         item flow of CanFrame from logSide to gatewaySide;
     }
     interface def MtlsIngestLink {
-        doc /* TLS 1.3 mutual auth to daily-server:8443. The client certificate's
+        doc /* TLS 1.3 mutual auth to 127.0.0.1:8443 on daily-server (loopback). The client certificate's
                SHA-256 fingerprint maps (access policy) to exactly one asset and
                the publish action. 413/429 are answered without draining secrets. */
         end gatewaySide : IngestClientPort;
@@ -110,7 +110,8 @@ package Structure {
         item flow of IngestStatus from serverSide to gatewaySide;
     }
     interface def TlsApiLink {
-        doc /* TLS 1.3 server-auth to daily-server:9443. Humans authenticate with
+        doc /* TLS 1.3 server-auth to 127.0.0.1:9443 on daily-server (loopback;
+               people reach it from a daily-server SSH session). Humans authenticate with
                Argon2id password + TOTP (never self-registration) and carry an
                opaque Bearer session; authorization is per request in the PDP. */
         end clientSide : ApiClientPort;
@@ -191,7 +192,7 @@ package Structure {
         doc /* ingest_server.py: stdlib ThreadingHTTPServer, TLS 1.3 CERT_REQUIRED;
                handshake in the worker thread with a timeout (D1 fix). */
         attribute listen_port : Integer = 8443;
-        attribute bind : String = "127.0.0.1, 192.168.1.1";
+        attribute bindAddress : String = "127.0.0.1";
         attribute max_body_bytes : Integer = 1048576;
         attribute max_samples : Integer = 2000;
         attribute past_window_s : Real = 300.0;
@@ -205,7 +206,7 @@ package Structure {
         doc /* api.py + api_main.py: FastAPI under uvicorn, context tightened to
                TLS 1.3. Every route resolves the session, then asks the PDP. */
         attribute listen_port : Integer = 9443;
-        attribute bind : String = "127.0.0.1, 192.168.1.1";
+        attribute bindAddress : String = "127.0.0.1";
         port tls : ApiServerPort;
     }
     part def PolicyDecisionPoint {
@@ -214,10 +215,15 @@ package Structure {
     }
     part def OwnershipService {
         doc /* ownership.py: register/enroll/grant/revoke/offer/cancel/accept,
-               epoch_at, audit_for; accept runs BEGIN IMMEDIATE. */
+               epoch_at, audit_for; grant, revoke, offer, cancel and accept each
+               decide and write under one BEGIN IMMEDIATE. */
     }
     part def AuthService {
-        doc /* auth.py: Argon2id + TOTP, opaque hashed sessions, lockout. */
+        doc /* auth.py: Argon2id + TOTP, opaque hashed sessions. Every password
+               or TOTP attempt is reserved atomically before it is verified;
+               5 failures lock the account for 900 s. A lock from wrong passwords
+               only blocks new logins; a lock from TOTP guessing also ends the
+               user's sessions; each session also dies after 5 failed reauths. */
         attribute idle_seconds : Integer = 900;
         attribute absolute_seconds : Integer = 28800;
         attribute mfa_token_seconds : Integer = 120;

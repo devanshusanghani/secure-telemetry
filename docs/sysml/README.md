@@ -5,6 +5,12 @@
 reason codes, routes, signals, tables) so the model, the code and the tests
 can be checked against each other.
 
+**Tool status:** the `.sysml` files use SysML v2 textual notation, but they have
+not been parsed by a SysML v2 tool (no validator is installed in this project).
+Decision logic in `05-actions.sysml` is written as readable condition chains; a
+tool would require it as decide/merge successions. The PlantUML views below are
+what is presented, and they are checked against the code and tests.
+
 **For presenting:** `diagrams/*.puml` draws each view in SysML-style graphics;
 `rendered/*.svg` are generated (`PLANTUML_JAR=… bash tools/render_sysml.sh`).
 
@@ -23,7 +29,9 @@ can be checked against each other.
 1. **Context.** Five human stakeholders, one machine (the gateway) and an
    attacker. The attacker's use cases are the Kia dealer takeover, a spoofed
    CAN source (the Phase-2 MITM device at SA 0x27), ingest replay, cross-asset
-   reads and TLS downgrade. Every one of them is a test in `tests/pentest`.
+   reads and TLS downgrade. Each one has a named test (`tests/pentest` for the
+   takeover, cross-asset and spoofed-gateway attacks; unit/integration tests for
+   SA 0x27, ingest replay and TLS downgrade), traced in `docs/vv/rtm.md`.
 2. **Requirements.** Each requirement is an EARS sentence, satisfied by a
    named part and verified by a named test. The core one: *authentication
    never implies authorization* — an organisation label like "dealer" or

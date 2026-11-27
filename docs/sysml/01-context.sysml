@@ -92,7 +92,8 @@ package Context {
     }
 
     // --------------------------------------------------------- attacker use cases
-    // Each is a scenario the system must defeat; each maps to tests (view 7).
+    // Each is a scenario the system must defeat; the verifying tests are named
+    // in view 7 and in docs/vv/rtm.md (pentest, unit and integration tiers).
 
     use case def DealerTakeover {
         doc /* Kia dealer-portal failure: a self-registered dealer account tries to demote/replace the owner. Denied: no self-registration route, dealer is not an owner-only actor, no_grant. */
@@ -100,8 +101,8 @@ package Context {
         actor attacker : Attacker;
         include AuthorizationDecision;
     }
-    use case def SpoofCanSource {
-        doc /* The S01 MITM device injects frames at source address 0x27. Dropped before decoding, counted as mitm_dropped (STR-011). */
+    use case def InjectFromKnownMitmSa {
+        doc /* The S01 MITM device injects frames at source address 39 (0x27). Dropped before decoding, counted as mitm_dropped (STR-011). Limitation: a CAN source address authenticates nothing; a node that spoofs a legitimate address (e.g. 0x00) is not detected (known weakness W3). */
         subject gw : Gateway;
         actor attacker : Attacker;
     }

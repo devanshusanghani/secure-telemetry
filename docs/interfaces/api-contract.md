@@ -2,7 +2,7 @@
 
 The reader/owner service exposes only the routes below, under `/v1`, over TLS 1.3. FastAPI documentation UIs are disabled; the machine-readable contract is `GET /v1/openapi.json`. There is no user-registration route.
 
-Except for login, MFA completion, and OpenAPI, requests require `Authorization: Bearer <session>`. All request bodies reject undeclared fields.
+Request bodies are limited to 64 KiB (413 `too_large` before parsing); usernames, grantees and buyers to 64 characters, passwords to 1,024, TOTP codes to 16. Except for login, MFA completion, and OpenAPI, requests require `Authorization: Bearer <session>`. All request bodies reject undeclared fields.
 
 ## Routes
 
@@ -21,7 +21,7 @@ Except for login, MFA completion, and OpenAPI, requests require `Authorization: 
 | `POST /v1/assets/{asset_id}/transfers` | `{"buyer": str}` | `201 {"transfer_id": int}` | `OFFER` |
 | `POST /v1/transfers/{transfer_id}/accept` | none | `204` | `ACCEPT` |
 | `POST /v1/transfers/{transfer_id}/cancel` | none | `204` | `CANCEL` |
-| `GET /v1/assets/{asset_id}/audit` | none | `200 {"events": [{"ts": float, "actor": str, "action": str, "outcome": "allow" or "deny", "reason": str}]}` | `READ_AUDIT` |
+| `GET /v1/assets/{asset_id}/audit` | none | `200 {"events": [{"ts": float, "actor": str, "action": str, "outcome": "allow" or "deny", "reason": str}], "truncated": bool}`: the current ownership epoch's events only, newest 1,000, oldest first | `READ_AUDIT` |
 
 For telemetry, `until` defaults to the server clock and `since` defaults to `until - 3600`. Windows greater than 24 hours or with `since > until` are rejected. Signal identifiers must belong to the asset catalog. Authorization is all-or-nothing: if any requested signal is denied, no samples are returned and the denial is audited. Only rows from the asset's current ownership epoch are returned. At most 10,000 samples are returned: when more match, the newest 10,000 are returned (oldest first) and `truncated` is `true`; narrow the window to page back. Every allowed read request, and every listing of grants or the audit log, is itself audited. `GET .../grants` lists only grants of the current epoch.
 
@@ -40,5 +40,6 @@ Every error response is exactly:
 | 403 | `forbidden` | The PDP denied the action; internal denial reasons are not exposed |
 | 404 | `not_found` | Unknown route, asset catalog, or requested telemetry signal |
 | 409 | `conflict` | Conflicting transfer or ownership state |
+| 413 | `too_large` | Request body over 64 KiB |
 | 429 | `rate_limited` | Account locked: 5 failed password or TOTP attempts (login, MFA or reauth) lock it for 15 minutes and end its sessions |
 | 500 | `internal` | Unexpected server failure; details are logged server-side without entering the response |

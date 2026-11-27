@@ -19,12 +19,12 @@ The trace from each requirement to its tests is in [rtm.md](rtm.md).
 
 | Tier (marker) | Location | Tests | Runs in the default `pytest` |
 |---|---|---:|---|
-| unit | `tests/unit/` | 91 functions (parameterized: 68 rows in the decision table) | yes |
-| integration | `tests/integration/` | 35 | yes |
-| regression | `tests/regression/` | 14 | yes (D5 needs `TLA2TOOLS` to point at `tla2tools.jar`, otherwise skipped) |
+| unit | `tests/unit/` | 115 functions (parameterized: 68 rows in the decision table) | yes |
+| integration | `tests/integration/` | 49 | yes |
+| regression | `tests/regression/` | 14 (D5 runs 5 TLC configurations) | yes (D5 needs `TLA2TOOLS` to point at `tla2tools.jar`, otherwise skipped) |
 | acceptance | `tests/acceptance/` | 7 | yes |
-| pentest | `tests/pentest/` | 8 | yes |
-| chaos | `tests/chaos/` | 6 | yes |
+| pentest | `tests/pentest/` | 10 | yes |
+| chaos | `tests/chaos/` | 9 | yes |
 | conformance | `tests/conformance/` | 1 probe | only with `ST_BASE_URL` |
 | e2e | `tests/e2e/` | 1 | only with `ST_BASE_URL` |
 
@@ -58,7 +58,7 @@ below: ✅ done · ⏳ needs the deployed system · ➖ not done (reason given) 
 | Pre-production | Unit / functional / component | PDP table, auth, ownership, DB, TLS config, J1939, pipeline, sources | ✅ |
 | | Fuzz | `test_parse_line_fuzz` (hypothesis on the candump parser) | ✅ (parser only) |
 | | Property-based | `test_random_histories_hold_invariants`: random enroll/grant/revoke/offer/cancel/accept/read/attack sequences checked against the TLA+ invariants | ✅ |
-| | Formal verification | TLC on `TelemetryPolicy.tla` with attacker actions; good config holds (716,048 distinct states), bug config fails at depth 9 | ✅ (bounded); TLAPS proof ➖ (cut line) |
+| | Formal verification | TLC on `TelemetryPolicy.tla`: any user may try any action; four guards (epoch, owner, buyer, asset) are switches. Good config holds (716,048 distinct states, depth 29); each of the four bug configs fails with a named violation | ✅ (bounded); TLAPS proof ➖ (cut line) |
 | | Static analysis, lint | ruff, mypy strict, bandit, pip-audit, detect-secrets | ✅ |
 | | Mutation | Hand-planted bugs per security task, e.g. dropping `BEGIN IMMEDIATE` and removing the epoch check; each was caught. `mutmut` was not run | ✅ manual / ➖ tool |
 | | Coverage | Targets ≥ 90 % lines on `pdp`, `auth`, `ownership`; ≥ 80 % overall | ➖ not yet measured on the final tree |
@@ -67,7 +67,7 @@ below: ✅ done · ⏳ needs the deployed system · ➖ not done (reason given) 
 | | Acceptance | 7 stakeholder scenarios (`test_acc_*`) | ✅ |
 | | Regression / smoke | `test_reg_*` per defect; `deploy/smoke.sh` | ✅ / ⏳ smoke |
 | | Usability, UI/UX | No GUI; CLI messages reviewed | N/A |
-| | Penetration | 8 scripted attacks (`tests/pentest/test_attacks.py`): Kia takeover chain, self-registration, password-only read, brute force, cross-asset, replayed accept, injection/mass assignment, spoofed gateway | ✅ local / ⏳ against deployment |
+| | Penetration | 10 scripted attacks (`tests/pentest/test_attacks.py`): Kia takeover chain, self-registration, password-only read, brute force, cross-asset, replayed accept, injection/mass assignment, spoofed gateway | ✅ local / ⏳ against deployment |
 | | Threat modeling | STRIDE per trust boundary: [../security/threat-model.md](../security/threat-model.md) | ✅ |
 | Deploy | Integration on target | `tests/e2e/test_deployed.py` against daily-server | ⏳ |
 | | Tap compare | `test_tap_compare_engine_speed` (our decoder vs the DriverID reference values) | ✅ |
@@ -85,6 +85,7 @@ below: ✅ done · ⏳ needs the deployed system · ➖ not done (reason given) 
 
 ## 5. Independent review
 
+- Fable 5.2 reviewed every commit in ten batches (second review); Important findings were fixed with a failing test first (FR2-1..14 in `rtm.md`), the rest are W21–W31.
 - Fable 5.2 reviewed batch 1 (Tasks 1–6). Every finding at Important or above
   was fixed in `b5ba212`; minors were deferred and are listed in
   [../security/known-weaknesses.md](../security/known-weaknesses.md).

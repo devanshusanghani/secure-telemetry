@@ -71,13 +71,18 @@ if (Content-Length <= 1 MiB?) then (no)
   stop
 else (yes)
 endif
-if (body parses: exact shape,\nfinite ts/value, 1..2000 samples?) then (no)
+if (JSON decodes and names\nan asset_id string?) then (no)
   :**400 {"error":"bad_request"}**;
   stop
 else (yes)
 endif
 if (body asset_id == the asset this\ncertificate is bound to?\n(authorization before content checks)) then (no)
-  :**403 {"error":"forbidden"}**\nreason "wrong_asset", audited;
+  :**403 {"error":"forbidden"}**\nreason "wrong_asset", audited\nunder the caller's own asset;
+  stop
+else (yes)
+endif
+if (exact shape, 0 <= seq <= 2^53,\nfinite ts/value, 1..2000 samples?) then (no)
+  :**400 {"error":"bad_request"}**;
   stop
 else (yes)
 endif
@@ -103,7 +108,7 @@ if (seq > last_seq for asset?) then (no)
 else (yes)
 endif
 :epoch_at(asset, ts): epoch whose interval\ncontains the capture time;
-:seal each sample AES-256-GCM (K_row),\nAAD asset|epoch|signal|seq|ts,\ninsert rows in one transaction;
+:seal each sample AES-256-GCM (K_row),\nAAD asset|epoch|signal|seq|ts;\ncommit seq advance + rows together\n(a failed store can be retried);
 :201 {"stored": n};
 
 |gateway (uid tgw)|

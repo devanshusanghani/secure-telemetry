@@ -93,22 +93,29 @@ Order inside `decide(subject, action, asset, grants, now, signal, offer)`:
 `Registered → Owned(1) → TransferPending(n) → Owned(n+1)`. Cancel and expiry
 return to `Owned(n)`. Accept runs in one `BEGIN IMMEDIATE` transaction:
 owner := buyer, epoch += 1, epochs row written, all grants deleted, offer
-marked accepted, the accept audited (the offer was audited when made).
+marked accepted and the accept audited, all in the same transaction (the
+offer was audited when made). Grant, revoke, offer and cancel also decide and
+write under `BEGIN IMMEDIATE`, so a concurrent accept cannot slip between the
+check and the write.
 
 ### 4.3 Session lifecycle (diagram 04-session-states)
 
 Login (password) → MFA pending (120 s, single use) → session (15 min idle,
-8 h absolute) → fresh-MFA sub-state for 300 s after login or reauth → logout or expiry.
+8 h absolute) → fresh-MFA sub-state for 300 s after login or reauth → logout,
+expiry, 5 failed reauths on that session, or an account lock caused by TOTP
+guessing. A lock caused by wrong passwords only blocks new logins.
 
 ### 4.4 Ingest pipeline (diagram 05-ingest-pipeline, 06-seq-ingest)
 
 TLS handshake (timeout) → certificate fingerprint → policy identity with the
 `publish` action (403) → rate limit per fingerprint (429) → Content-Length and
-size cap (411/400/413) → JSON schema and identifiers (400) → PDP INGEST: the
+size cap (411/400/413) → JSON decode, read `asset_id` only (400) → the
 certificate's bound asset must equal the body's asset (403, audited
-`wrong_asset`, before any signal is looked at) → signal catalog (400) → time
-window (400) → seq > last (409) → `epoch_at(capture_ts)` → seal with AAD →
-store → audit.
+`wrong_asset` under the caller's own asset, before the rest of the body is
+looked at) → exact shape, `0 ≤ seq ≤ 2^53`, finite numbers (400) → signal
+catalog (400) → time window (400) → PDP INGEST (asset registered, 403) →
+`BEGIN IMMEDIATE`: seq > last (409) → `epoch_at(capture_ts)` → seal with AAD →
+seq advance and samples commit together.
 
 ### 4.5 Sequences (diagram 06-*)
 

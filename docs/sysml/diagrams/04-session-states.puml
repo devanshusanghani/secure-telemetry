@@ -19,11 +19,12 @@ state Active {
 }
 state "Expired\nrow deleted by resolve_session()\ntoken worthless" as Expired
 
-LoggedOut --> MfaPending : POST /v1/auth/login\nArgon2id password OK\n(5 failures -> 900 s lockout,\n429 rate_limited)
+LoggedOut --> MfaPending : POST /v1/auth/login\nArgon2id password OK\n(5 failed password/TOTP attempts\n-> 900 s lockout, 429 rate_limited)
 MfaPending --> LoggedOut : mfa_token expires (120 s)\nor is reused
 MfaPending --> Active : POST /v1/auth/mfa\nTOTP accepted (±1 step,\nno replay: totp_last_step\nadvances) -> session token\n(stored SHA-256-hashed)
 Active --> Expired : idle > 900 s\nor age > 28800 s (8 h)
 Active --> LoggedOut : POST /v1/auth/logout\n(204)
+Active --> LoggedOut : 5 failed reauths on this session,\nor account locked by TOTP guessing\n(session row deleted)
 Expired --> LoggedOut
 
 note right of Active

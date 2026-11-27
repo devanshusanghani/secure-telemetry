@@ -180,17 +180,22 @@ package Actions {
             doc /* (1) fingerprint -> AccessPolicy identity; publish action and
                    bound asset required, else 403 forbidden. (2) token bucket
                    per fingerprint (20/s), else 429. (3) Content-Length: missing
-                   -> 411, > 1 MiB -> 413 (drained up to 4 MiB). (4) parse body:
-                   exact shape, finite ts/value, signal in the asset catalog,
-                   1..2000 samples, else 400. (5) every ts within
-                   [receipt-300 s, receipt+30 s], else 400. (6) decide(gateway,
-                   ingest, asset): cert asset must equal body asset, else 403. */
+                   -> 411, > 1 MiB -> 413 (drained up to 4 MiB). (4) decode JSON
+                   and read asset_id only, else 400. (5) certificate asset must
+                   equal body asset, else 403, audited wrong_asset under the
+                   caller's own asset -- before the rest of the body is checked.
+                   (6) exact shape, 0 <= seq <= 2^53, finite ts/value, 1..2000
+                   samples, else 400. (7) signal in the asset catalog, else 400.
+                   (8) every ts within [receipt-300 s, receipt+30 s], else 400.
+                   (9) decide(gateway, ingest, asset): the asset must be
+                   registered, else 403. */
         }
         then replayCheck;
         action replayCheck {
             doc /* BEGIN IMMEDIATE; SELECT last_seq FROM ingest_seq; if
                    seq <= last_seq -> rollback, audit reason "replay",
-                   409 conflict. */
+                   409 conflict. The seq advance is NOT committed here: it
+                   commits together with the sealed samples below. */
         }
         then stampEpoch;
         action stampEpoch {

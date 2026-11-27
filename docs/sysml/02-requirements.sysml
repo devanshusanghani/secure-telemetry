@@ -66,7 +66,7 @@ package Requirements {
         subject server : DailyServer;
     }
     requirement def AuditAppendOnly {
-        doc /* When any ownership, read or ingest decision is made, the system shall append exactly one audit row recording actor, action, asset, outcome and reason, and the audit table shall reject every update and delete. */
+        doc /* When an ownership decision, an allowed or denied read, a grant or audit listing, or an ingest denial for wrong asset, unregistered asset or replayed seq is made, the system shall append exactly one audit row recording actor, action, asset, outcome and reason; the audit table shall reject every update, delete and replace, and an owner shall see only the current ownership epoch's events. */
         subject audit : AuditLog;
     }
     requirement def ReplayProtection {
@@ -78,7 +78,7 @@ package Requirements {
         subject ingest : IngestServer;
     }
     requirement def RateLimits {
-        doc /* When a client exceeds a configured limit — login lockout after 5 failures for 900 s, ingest token bucket of 20 requests/s per certificate fingerprint, request body over 1 MiB, or over 2000 samples in a batch — the system shall refuse the request with 429, 413 or 400 respectively. */
+        doc /* When a client exceeds a configured limit — login lockout after 5 failed password or TOTP attempts for 900 s, 5 failed reauths ending a session, an API request body over 64 KiB (413), ingest token bucket of 20 requests/s per certificate fingerprint, request body over 1 MiB, or over 2000 samples in a batch — the system shall refuse the request with 429, 413 or 400 respectively. */
         subject server : DailyServer;
     }
 

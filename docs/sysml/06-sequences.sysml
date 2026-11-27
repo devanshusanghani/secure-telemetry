@@ -41,10 +41,10 @@ package Sequences {
         message stampAndSeal of StoredAck from ingest to store;
         doc /* epoch_at(asset, ts) then AES-256-GCM seal with AAD
                asset|epoch|signal|seq|ts, one insert transaction. */
-        message storedRow of AuditRow from ingest to audit;
         message reply201 of IngestStatus from ingest to gw;
-        doc /* 201 {"stored": n}. A 413 (body > 1 MiB) or 429 (token bucket)
-               would answer here without any audit-able state change. */
+        doc /* 201 {"stored": n}. Accepted batches are not audited (CAN-rate
+               volume); they are traceable through ingest_seq and the access
+               log. A 413 or 429 answers without any state change. */
     }
 
     // ------------------------------------------------------------------
