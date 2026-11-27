@@ -305,3 +305,15 @@ def test_latest_only_returns_recent_samples(tmp_path: Path, db_key: Path, row_ke
     stale = latest_samples(conn, cipher, "A-ENG-45", 1, {"engine_speed"}, now=500.0)
     assert stale == {}
     conn.close()
+
+
+def test_limit_keeps_newest_samples_oldest_first(tmp_path: Path, db_key: Path, row_key: Path) -> None:
+    """A capped query must return the most recent rows, not the oldest."""
+    conn = connect(tmp_path / "t.db", db_key)
+    cipher = SampleCipher(row_key)
+    store_samples(conn, cipher, [
+        Sample("A-ENG-45", 1, "engine_speed", i, 100.0 + i, float(i)) for i in range(1, 6)
+    ])
+    got = load_samples(conn, cipher, "A-ENG-45", 1, {"engine_speed"}, 0, 2e9, limit=3)
+    assert [s.capture_ts for s in got] == [103.0, 104.0, 105.0]
+    conn.close()

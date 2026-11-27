@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import argparse
 import logging
+import queue
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -31,6 +33,59 @@ def _source(a: argparse.Namespace) -> Any:
     if a.source == "ssh":
         return SshCandumpSource(a.ssh_host, a.iface)
     return SocketCanSource(a.iface)
+
+
+
+_END = object()
+
+
+def pump(
+    source: Any,
+    pipeline: Any,
+    uplink: Any,
+    *,
+    flush_every: float = 1.0,
+    health_every: float = 10.0,
+) -> None:
+    """Move frames from ``source`` to ``uplink`` until the source ends.
+
+    Frames are read on a helper thread so the flush and health timers keep
+    running while the bus is quiet: a silent board still logs its health line
+    (``no_frames``) and buffered samples still drain.
+    """
+    frames: queue.Queue[Any] = queue.Queue(maxsize=10_000)
+
+    def reader() -> None:
+        try:
+            for frame in source:
+                frames.put(frame)
+        finally:
+            frames.put(_END)
+
+    threading.Thread(target=reader, name="gateway-reader", daemon=True).start()
+    last_flush = last_health = time.monotonic()
+    done = False
+    while not done:
+        try:
+            item = frames.get(timeout=min(flush_every, health_every, 0.5))
+        except queue.Empty:
+            item = None
+        if item is _END:
+            done = True
+        elif item is not None:
+            uplink.add(pipeline.process(item))
+        now = time.monotonic()
+        if now - last_flush >= flush_every:
+            while uplink.buffered and uplink.flush():
+                pass
+            last_flush = now
+        if now - last_health >= health_every:
+            log.info(
+                "health=%s pipeline=%s uplink=%s", source.health(), pipeline.stats, uplink.stats
+            )
+            last_health = now
+    while uplink.buffered and uplink.flush():
+        pass
 
 
 def run(argv: list[str]) -> None:
@@ -55,22 +110,7 @@ def run(argv: list[str]) -> None:
     check_key_files({"gateway_private_key": a.key})
     pipeline = Pipeline(Catalog.for_asset(a.asset))
     uplink = Uplink(a.asset, https_poster(a.url, client_context(a.ca, a.cert, a.key)))
-    last_flush = last_health = time.monotonic()
     while True:
-        source = _source(a)
-        for frame in source:
-            uplink.add(pipeline.process(frame))
-            now = time.monotonic()
-            if now - last_flush >= 1.0:
-                while uplink.buffered and uplink.flush():
-                    pass
-                last_flush = now
-            if now - last_health >= 10.0:
-                log.info(
-                    "health=%s pipeline=%s uplink=%s", source.health(), pipeline.stats, uplink.stats
-                )
-                last_health = now
-        while uplink.buffered and uplink.flush():
-            pass
+        pump(_source(a), pipeline, uplink)
         if not (a.source == "replay" and a.loop):
             break

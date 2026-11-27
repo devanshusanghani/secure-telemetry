@@ -24,22 +24,33 @@ Write one `<ASSET>.env` per asset into `~/st-secrets/deploy/` (see
 ```bash
 git clone … && cd secure-telemetry && git checkout feature/secure-telemetry
 sudo ST_SECRETS=$HOME/st-secrets/deploy bash deploy/deploy.sh
+# The service venv holds the dependencies; the package is imported from the app
+# directory (the units set WorkingDirectory the same way), so run the CLI from there.
+cd /opt/secure-telemetry/app
+ST="sudo -u tsrv /opt/secure-telemetry/venv/bin/python -m secure_telemetry cli"
 DB="--db /var/lib/secure-telemetry/telemetry.db --db-key /etc/secure-telemetry/server/k_db.bin"
-sudo -u tsrv /opt/secure-telemetry/venv/bin/python -m secure_telemetry cli $DB bootstrap-admin --username admin
+$ST $DB bootstrap-admin --username admin
 #   -> scan the otpauth URI into an authenticator app
+# Each command below logs the admin in with password + TOTP. A TOTP code works
+# once: wait for the next 30 s code between commands.
 for a in A-ENG-45 A-DET-46 A-BRK-51 A-S01; do
-  sudo -u tsrv /opt/secure-telemetry/venv/bin/python -m secure_telemetry cli $DB --admin admin \
-    register-asset --asset $a --gateway-cert /etc/secure-telemetry/gateway/gw-$a.pem \
+  $ST $DB --admin admin register-asset --asset $a \
+    --gateway-cert /etc/secure-telemetry/server/gateway-certs/gw-$a.pem \
     --policy /etc/secure-telemetry/server/access-policy.json      # prints the enrollment code
 done
 sudo systemctl restart st-ingest       # reload the access policy
-for u in owner service maker dealer buyer; do                    # demo accounts (simulated identities)
-  sudo -u tsrv /opt/secure-telemetry/venv/bin/python -m secure_telemetry cli $DB --admin admin \
-    create-user --username $u --org individual                   # use --org service/manufacturer/dealer
-done
+# demo accounts (simulated identities); the org label grants nothing by itself
+$ST $DB --admin admin create-user --username owner   --org individual
+$ST $DB --admin admin create-user --username service --org service
+$ST $DB --admin admin create-user --username maker   --org manufacturer
+$ST $DB --admin admin create-user --username dealer  --org dealer
+$ST $DB --admin admin create-user --username buyer   --org individual
+cd -
 bash deploy/smoke.sh
+# e2e + conformance from a dev venv (the service venv has no test tools)
+python3 -m venv ~/st-dev && ~/st-dev/bin/pip install -q -r requirements-dev.txt
 ST_BASE_URL=https://127.0.0.1:9443 ST_CA=/etc/secure-telemetry/server/ca.pem \
-  /opt/secure-telemetry/venv/bin/python -m pytest -m "e2e or conformance" /opt/secure-telemetry/app/tests
+  ~/st-dev/bin/python -m pytest -m "e2e or conformance" tests
 ```
 
 ## C. Live boards (read-only)

@@ -38,6 +38,7 @@ login or a valid certificate.
 | Frame sources | `gateway/sources.py` | `SshCandumpSource` (fixed argv, restarts on exit, reports "no frames"), `LogReplaySource` (rebases S01 to wall clock, speed factor), `SocketCanSource` (receive only) |
 | Decoder | `j1939/candump.py`, `decode.py`, `catalog.py` | Parse `candump -L`; PGN/SA; per-asset catalog with one SA per signal; J1939-71 validity rule |
 | Pipeline | `gateway/pipeline.py` | Drop SA 0x27 first, decode, count drops |
+| Gateway loop | `gateway/__main__.py` `pump()` | Reads frames on a helper thread so flush (1 s) and the health line (10 s) keep running while the bus is quiet |
 | Uplink | `gateway/uplink.py` | Bounded memory buffer (10 000, oldest dropped), stale drop at 290 s, monotonic seq across restarts, mTLS POST |
 | Ingest server | `ingest_server.py`, `policy.py` | TLS 1.3 + `CERT_REQUIRED`; handshake off the accept loop; fingerprint → identity; authorize before parsing content; validate; rate limit; seq and time checks; seal and store |
 | Reader/owner API | `api.py`, `api_main.py` | Routes in `docs/interfaces/api-contract.md`; sessions; one PDP call per requested signal or action |
@@ -92,7 +93,7 @@ Order inside `decide(subject, action, asset, grants, now, signal, offer)`:
 `Registered → Owned(1) → TransferPending(n) → Owned(n+1)`. Cancel and expiry
 return to `Owned(n)`. Accept runs in one `BEGIN IMMEDIATE` transaction:
 owner := buyer, epoch += 1, epochs row written, all grants deleted, offer
-marked accepted, both parties audited.
+marked accepted, the accept audited (the offer was audited when made).
 
 ### 4.3 Session lifecycle (diagram 04-session-states)
 
@@ -101,10 +102,13 @@ Login (password) → MFA pending (120 s, single use) → session (15 min idle,
 
 ### 4.4 Ingest pipeline (diagram 05-ingest-pipeline, 06-seq-ingest)
 
-TLS handshake (timeout) → certificate fingerprint → policy identity → PDP
-INGEST for the body's asset (403 before any content check) → size, schema,
-signal catalog, identifiers → rate limit → seq > last (409) → time window
-(400) → `epoch_at(capture_ts)` → seal with AAD → store → audit.
+TLS handshake (timeout) → certificate fingerprint → policy identity with the
+`publish` action (403) → rate limit per fingerprint (429) → Content-Length and
+size cap (411/400/413) → JSON schema and identifiers (400) → PDP INGEST: the
+certificate's bound asset must equal the body's asset (403, audited
+`wrong_asset`, before any signal is looked at) → signal catalog (400) → time
+window (400) → seq > last (409) → `epoch_at(capture_ts)` → seal with AAD →
+store → audit.
 
 ### 4.5 Sequences (diagram 06-*)
 

@@ -220,3 +220,89 @@ def test_resolve_returns_subject_kind_from_user(conn: sqlite3.Connection) -> Non
     assert subject.kind == "admin"
     assert subject.user_id == user_id
     assert subject.gateway_asset is None
+
+
+def _wrong_code(conn: sqlite3.Connection, at: float) -> str:
+    right = pyotp.TOTP(_secret(conn)).at(at)
+    return "000000" if right != "000000" else "111111"
+
+
+@pytest.mark.unit
+def test_wrong_totp_counts_toward_lockout(conn: sqlite3.Connection) -> None:
+    """A correct password must not reset the counter: TOTP guesses are bounded too."""
+    create_user(conn, "alice", PASSWORD, "individual")
+
+    for attempt in range(5):
+        pending = begin_login(conn, "alice", PASSWORD, NOW + attempt)
+        with pytest.raises(AuthError, match="^unauthenticated$"):
+            complete_mfa(conn, pending, _wrong_code(conn, NOW + attempt), NOW + attempt)
+    with pytest.raises(AuthError, match="^rate_limited$"):
+        begin_login(conn, "alice", PASSWORD, NOW + 6)
+
+
+@pytest.mark.unit
+def test_reauth_guessing_locks_and_kills_session(conn: sqlite3.Connection) -> None:
+    """A stolen session token gets at most 5 TOTP guesses before it dies."""
+    create_user(conn, "alice", PASSWORD, "individual")
+    token = _login(conn)
+    later = NOW + 60
+
+    for i in range(5):
+        with pytest.raises(AuthError):
+            reauth(conn, token, _wrong_code(conn, later + i), later + i)
+    assert resolve_session(conn, token, later + 6) is None
+    good = pyotp.TOTP(_secret(conn)).at(later + 6)
+    with pytest.raises(AuthError):
+        reauth(conn, token, good, later + 6)
+
+
+@pytest.mark.unit
+def test_successful_mfa_resets_failure_count(conn: sqlite3.Connection) -> None:
+    create_user(conn, "alice", PASSWORD, "individual")
+    for attempt in range(4):
+        with pytest.raises(AuthError, match="^unauthenticated$"):
+            begin_login(conn, "alice", "wrong password", NOW + attempt)
+    _login(conn, now=NOW + 40)
+    for attempt in range(4):
+        with pytest.raises(AuthError, match="^unauthenticated$"):
+            begin_login(conn, "alice", "wrong password", NOW + 70 + attempt)
+    assert isinstance(begin_login(conn, "alice", PASSWORD, NOW + 80), str)
+
+
+@pytest.mark.unit
+def test_concurrent_wrong_passwords_cannot_exceed_lockout(tmp_path: Path) -> None:
+    """Parallel guesses must not lose counter updates (read-verify-write race)."""
+    import threading
+
+    key_file = tmp_path / "k_db.bin"
+    key_file.write_bytes(secrets.token_bytes(32))
+    key_file.chmod(0o600)
+    setup = db.connect(tmp_path / "race.db", key_file)
+    create_user(setup, "alice", PASSWORD, "individual")
+    setup.close()
+
+    results: list[str] = []
+    lock = threading.Lock()
+    start = threading.Barrier(20)
+
+    def guess() -> None:
+        c = db.connect(tmp_path / "race.db", key_file)
+        try:
+            start.wait()
+            begin_login(c, "alice", "wrong password", NOW)
+            outcome = "ok"
+        except AuthError as err:
+            outcome = str(err)
+        finally:
+            c.close()
+        with lock:
+            results.append(outcome)
+
+    threads = [threading.Thread(target=guess) for _ in range(20)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert results.count("unauthenticated") <= 5
+    assert results.count("rate_limited") >= 15

@@ -77,6 +77,11 @@ def _sample(sample: storage.Sample) -> dict[str, Any]:
     return {"signal": sample.signal, "ts": sample.capture_ts, "value": sample.value}
 
 
+# Rows per telemetry response; when more match, the newest are returned and
+# "truncated" is true so the client can narrow the window.
+MAX_TELEMETRY_ROWS = 10_000
+
+
 def create_app(
     db_path: Path,
     db_key: Path,
@@ -187,6 +192,8 @@ def create_app(
                 raise ownership.Denied(decision.reason)
         if asset is None:
             raise HTTPException(404)
+        # One audit row per allowed read request, so the owner sees who read what.
+        ownership.record_audit(conn, subject, action, asset_id, True, "ok", now)
         return asset, requested
 
     @app.get("/v1/assets/{asset_id}/telemetry")
@@ -206,13 +213,18 @@ def create_app(
         asset, requested = checked_read(
             conn, identity[0], asset_id, signal, Action.READ_STORED, now
         )
+        cap = MAX_TELEMETRY_ROWS
         samples = storage.load_samples(
-            conn, cipher, asset_id, asset.epoch, requested, start, end, limit=10_000
+            conn, cipher, asset_id, asset.epoch, requested, start, end, limit=cap + 1
         )
+        truncated = len(samples) > cap
+        if truncated:
+            samples = samples[-cap:]  # keep the newest rows; the oldest one is dropped
         return {
             "asset_id": asset_id,
             "epoch": asset.epoch,
             "samples": [_sample(item) for item in samples],
+            "truncated": truncated,
         }
 
     @app.get("/v1/assets/{asset_id}/latest")
@@ -242,6 +254,8 @@ def create_app(
             raise ownership.Denied(decision.reason)
         if asset is None:
             raise HTTPException(404)
+        if action is Action.READ_AUDIT:  # listing grants is a read of the asset's record
+            ownership.record_audit(conn, subject, action, asset_id, True, "ok", now)
         return asset
 
     @app.get("/v1/assets/{asset_id}/grants")
@@ -250,12 +264,13 @@ def create_app(
         identity: tuple[Subject, str] = Depends(authenticated),
         conn: Any = Depends(connection),
     ) -> list[dict[str, Any]]:
-        owner_check(conn, identity[0], asset_id, Action.READ_AUDIT)
+        asset = owner_check(conn, identity[0], asset_id, Action.READ_AUDIT)
         rows = conn.execute(
             "SELECT grants.id, users.username, grants.signals, grants.modes, "
             "grants.not_before, grants.not_after FROM grants "
-            "JOIN users ON users.id=grants.grantee_id WHERE grants.asset_id=? ORDER BY grants.id",
-            (asset_id,),
+            "JOIN users ON users.id=grants.grantee_id "
+            "WHERE grants.asset_id=? AND grants.epoch=? ORDER BY grants.id",
+            (asset_id, asset.epoch),
         ).fetchall()
         return [
             {

@@ -141,7 +141,7 @@ def load_samples(
     until: float,
     limit: int = 10_000,
 ) -> list[Sample]:
-    """Return at most ``limit`` samples for the identity and window, oldest first."""
+    """Return the newest ``limit`` samples for the identity and window, oldest first."""
     if not signals:
         return []
     wanted = set(signals)
@@ -151,11 +151,12 @@ def load_samples(
         FROM samples
         WHERE asset_id = ? AND epoch = ?
           AND capture_ts >= ? AND capture_ts <= ? AND signal IN (SELECT value FROM json_each(?))
-        ORDER BY capture_ts
+        ORDER BY capture_ts DESC, seq DESC
         LIMIT ?
         """,
         (asset_id, epoch, since, until, json.dumps(sorted(wanted)), limit),
     ).fetchall()
+    rows.reverse()
     return [
         Sample(row[0], row[1], row[2], row[3], row[4], cipher.open(SampleRow(*row)))
         for row in rows

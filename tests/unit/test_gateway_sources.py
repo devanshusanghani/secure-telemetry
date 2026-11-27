@@ -71,3 +71,53 @@ def test_ssh_command_is_read_only() -> None:
     assert argv[-3:] == ["candump", "-L", "can1"]
     assert "BatchMode=yes" in argv
     assert not any(word in argv for word in ("cansend", "cangen", "canplayer"))
+
+
+@pytest.mark.unit
+def test_quiet_source_still_reports_health(caplog: pytest.LogCaptureFixture) -> None:
+    """A board that goes silent must still produce health lines (no_frames)."""
+    import logging
+    import threading
+
+    from secure_telemetry.gateway.__main__ import pump
+
+    release = threading.Event()
+
+    class QuietSource:
+        def __iter__(self):  # type: ignore[no-untyped-def]
+            release.wait(5)  # blocks like a silent candump
+            return iter(())
+
+        def health(self) -> dict[str, str]:
+            return {"state": "no_frames"}
+
+    class NullPipeline:
+        stats: dict[str, int] = {}
+
+        def process(self, frame):  # type: ignore[no-untyped-def]
+            return []
+
+    class NullUplink:
+        buffered = 0
+        stats: dict[str, int] = {}
+
+        def add(self, samples) -> None:  # type: ignore[no-untyped-def]
+            pass
+
+        def flush(self) -> bool:
+            return False
+
+    caplog.set_level(logging.INFO, logger="secure_telemetry.gateway")
+    runner = threading.Thread(
+        target=pump,
+        args=(QuietSource(), NullPipeline(), NullUplink()),
+        kwargs={"flush_every": 0.05, "health_every": 0.1},
+        daemon=True,
+    )
+    runner.start()
+    time.sleep(0.6)
+    release.set()
+    runner.join(5)
+    assert not runner.is_alive()
+    lines = [r.getMessage() for r in caplog.records if "health=" in r.getMessage()]
+    assert lines and "no_frames" in lines[0]

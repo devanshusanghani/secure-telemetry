@@ -18,29 +18,39 @@ automatically, so a failed live step can be backed by its test output.
 
 ## 0. Shell helpers (paste once)
 
-Tokens live only in shell variables for this session and are never written to disk.
+Tokens live only in shell variables for this session and are never written to
+disk. curl reads its URL, headers and body from stdin (`-K -`), so passwords,
+TOTP codes, MFA tokens and session tokens never appear on a command line where
+another user on daily-server could see them with `ps`. `printf` and `read` are
+shell builtins and start no process.
 
 ```bash
 CA=/etc/secure-telemetry/server/ca.pem
 API=https://127.0.0.1:9443/v1
+q() { local v=${1//\\/\\\\}; printf '%s' "${v//\"/\\\"}"; }   # escape for a curl config string
 j() { python3 -c "import json,sys; print(json.load(sys.stdin)[sys.argv[1]])" "$1"; }
-login() {   # login <user>  -> prints a session token (password and TOTP prompted)
+post_json() {  # post_json <path> <json>   (body via stdin, never argv)
+  printf 'url = "%s"\nheader = "content-type: application/json"\ndata = "%s"\n' \
+    "$API$1" "$(q "$2")" | curl -s --cacert $CA -K -
+}
+login() {      # login <user>  -> prints a session token (password and TOTP prompted)
   local u=$1 pw code mt
   read -rsp "password for $u: " pw; echo >&2
-  mt=$(curl -s --cacert $CA -H 'content-type: application/json' \
-       -d "{\"username\":\"$u\",\"password\":\"$pw\"}" $API/auth/login | j mfa_token)
-  read -rp "TOTP for $u: " code
-  curl -s --cacert $CA -H 'content-type: application/json' \
-       -d "{\"mfa_token\":\"$mt\",\"code\":\"$code\"}" $API/auth/mfa | j session
+  mt=$(post_json /auth/login "{\"username\":\"$u\",\"password\":\"$pw\"}" | j mfa_token)
+  read -rsp "TOTP for $u: " code; echo >&2
+  post_json /auth/mfa "{\"mfa_token\":\"$mt\",\"code\":\"$code\"}" | j session
 }
-call() {    # call <token> <METHOD> <path> [json]  -> prints status and body
+call() {       # call <token> <METHOD> <path> [json]  -> prints body and status
   local t=$1 m=$2 p=$3 d=${4:-}
-  curl -s --cacert $CA -X "$m" -H "authorization: Bearer $t" \
-       ${d:+-H 'content-type: application/json' -d "$d"} \
-       -w '  [HTTP %{http_code}]\n' "$API$p"
+  { printf 'url = "%s"\nrequest = "%s"\nheader = "authorization: Bearer %s"\n' "$API$p" "$m" "$(q "$t")"
+    [ -n "$d" ] && printf 'header = "content-type: application/json"\ndata = "%s"\n' "$(q "$d")"
+  } | curl -s --cacert $CA -K - -w '  [HTTP %{http_code}]\n'
 }
 SIG='signal=engine_speed&signal=coolant_temp&signal=oil_pressure&signal=vehicle_speed&signal=fuel_level'
 ```
+
+Codes typed into `call` bodies (`enroll`, `reauth`) also travel on stdin.
+Do not paste a token into a plain `curl -H` line.
 
 ## 1. Transport: TLS 1.3 only (STR-001)
 
@@ -108,7 +118,7 @@ call $BUYER POST /transfers/<N>/accept                                        # 
 call $OWNER GET "/assets/A-S01/latest?signal=engine_speed"                   # 403: old owner cut off
 call $SERVICE GET "/assets/A-S01/latest?signal=coolant_temp"                 # 403: old grant gone
 call $BUYER GET "/assets/A-S01/telemetry?signal=engine_speed"                # 200: only epoch-2 samples
-call $BUYER GET /assets/A-S01/audit                                           # every allow and deny above, with reasons
+call $BUYER GET /assets/A-S01/audit                                           # the asset's events: allowed reads and denials, with reasons
 ```
 Tests: `test_acc_transfer_cuts_off_old_parties`, `test_acc_buyer_cannot_see_previous_owner_history`,
 `test_replayed_accept_and_stale_session_fail`, `test_acc_stale_mfa_blocks_transfer_until_reauth`.
@@ -118,7 +128,8 @@ Model: TLC `NoStaleAuthority`, and the bug configuration that violates it (`mode
 
 ```bash
 journalctl -u st-gateway@A-S01 -o cat --since -2min | grep -m1 'pipeline='
-#   shows mitm_dropped > 0 (frames from SA 0x27) and not_available > 0 (J1939 N/A codes)
+#   shows mitm_dropped > 0 (frames from SA 0x27). not_available counts J1939 N/A codes;
+#   it is 0 for the S01 excerpt and non-zero on A-DET-46 (Detroit), whose fields carry N/A codes
 ```
 Say: a CAN source address is not authentication. We drop the known attacker
 address and pin one source per signal, but any ECU on the bus could still lie (W3).

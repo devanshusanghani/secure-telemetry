@@ -320,3 +320,96 @@ def test_api_tls13_only(api_env: ApiEnv, pki) -> None:
     finally:
         server.should_exit = True
         thread.join(10)
+
+
+def test_parallel_requests_never_500(api_env: ApiEnv, pki) -> None:
+    """Real uvicorn: overlapping requests must not trip SQLite thread checks."""
+    pki.server_key.chmod(0o600)
+    port = _free_port()
+    server = build_server(
+        "127.0.0.1", port, pki.server_cert, pki.server_key,
+        api_env.db_path, api_env.db_key, api_env.row_key,
+    )
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    deadline = time.time() + 10
+    while not server.started and time.time() < deadline:
+        time.sleep(0.02)
+    assert server.started
+    statuses: list[int] = []
+    lock = threading.Lock()
+
+    def client() -> None:
+        ctx = ssl.create_default_context(cafile=str(pki.ca_cert))
+        for _ in range(25):
+            conn = http.client.HTTPSConnection("localhost", port, context=ctx, timeout=10)
+            conn.request("GET", "/v1/assets/A-ENG-45/telemetry?signal=engine_speed")
+            status = conn.getresponse().status
+            conn.close()
+            with lock:
+                statuses.append(status)
+
+    try:
+        workers = [threading.Thread(target=client) for _ in range(8)]
+        for w in workers:
+            w.start()
+        for w in workers:
+            w.join(60)
+    finally:
+        server.should_exit = True
+        thread.join(10)
+    assert len(statuses) == 200
+    assert set(statuses) == {401}, {s: statuses.count(s) for s in set(statuses)}
+
+
+def test_telemetry_cap_returns_newest_and_flags_truncation(
+    api_env: ApiEnv, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from secure_telemetry import api as api_module
+
+    monkeypatch.setattr(api_module, "MAX_TELEMETRY_ROWS", 1)
+    owner = login(api_env, "owner")
+    capped = api_env.client.get(
+        "/v1/assets/A-ENG-45/telemetry",
+        headers=owner,
+        params=[("signal", "engine_speed"), ("signal", "coolant_temp")],
+    )
+    assert capped.status_code == 200
+    body = capped.json()
+    assert body["truncated"] is True
+    assert [s["signal"] for s in body["samples"]] == ["coolant_temp"]  # the newest row
+    monkeypatch.setattr(api_module, "MAX_TELEMETRY_ROWS", 10)
+    full = api_env.client.get(
+        "/v1/assets/A-ENG-45/telemetry", headers=owner, params=[("signal", "engine_speed")]
+    ).json()
+    assert full["truncated"] is False
+
+
+def test_allowed_reads_are_audited_for_the_owner(api_env: ApiEnv) -> None:
+    """STR-015: the owner can see who read their data, not only who was refused."""
+    owner = login(api_env, "owner")
+    grant(api_env, owner, "service", ["coolant_temp"])
+    service = login(api_env, "service")
+    assert api_env.client.get(
+        "/v1/assets/A-ENG-45/latest", headers=service, params=[("signal", "coolant_temp")]
+    ).status_code == 200
+    assert api_env.client.get(
+        "/v1/assets/A-ENG-45/telemetry", headers=owner, params=[("signal", "engine_speed")]
+    ).status_code == 200
+    events = api_env.client.get("/v1/assets/A-ENG-45/audit", headers=owner).json()["events"]
+    seen = {(e["actor"], e["action"], e["outcome"]) for e in events}
+    assert ("service", "read_live", "allow") in seen
+    assert ("owner", "read_stored", "allow") in seen
+    again = api_env.client.get("/v1/assets/A-ENG-45/audit", headers=owner).json()["events"]
+    assert ("owner", "read_audit", "allow") in {(e["actor"], e["action"], e["outcome"]) for e in again}
+
+
+def test_grant_listing_hides_other_epochs(api_env: ApiEnv) -> None:
+    owner = login(api_env, "owner")
+    grant(api_env, owner, "service", ["engine_speed"])
+    conn = api_env.conn()
+    conn.execute("UPDATE grants SET epoch = 0")  # a row left from another ownership epoch
+    conn.commit()
+    conn.close()
+    listed = api_env.client.get("/v1/assets/A-ENG-45/grants", headers=owner).json()
+    assert listed == []

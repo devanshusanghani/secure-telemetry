@@ -95,6 +95,65 @@ def create_user(
     return user_id, uri
 
 
+def _reserve_attempt(conn: sqlite3.Connection, user_id: int, now: float) -> None:
+    """Count one password/TOTP attempt BEFORE verifying it, atomically.
+
+    The counter is reserved under BEGIN IMMEDIATE so concurrent guesses cannot
+    lose updates, and it is only reset by a completed MFA (not by a correct
+    password), so TOTP guesses are bounded by the same lockout.
+    """
+    conn.commit()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        row = conn.execute(
+            "SELECT failed, locked_until FROM users WHERE id = ?", (user_id,)
+        ).fetchone()
+        if row is None:
+            conn.rollback()
+            raise AuthError("unauthenticated")
+        failed, locked_until = int(row[0]), float(row[1])
+        if now < locked_until:
+            conn.commit()
+            raise AuthError("rate_limited")
+        if failed >= LOCKOUT_FAILURES:
+            _lock(conn, user_id, now)
+            conn.commit()
+            raise AuthError("rate_limited")
+        conn.execute("UPDATE users SET failed = failed + 1 WHERE id = ?", (user_id,))
+        conn.commit()
+    except AuthError:
+        raise
+    except Exception:
+        conn.rollback()
+        raise
+
+
+def _lock(conn: sqlite3.Connection, user_id: int, now: float) -> None:
+    conn.execute(
+        "UPDATE users SET failed = 0, locked_until = ? WHERE id = ?",
+        (now + LOCKOUT_SECONDS, user_id),
+    )
+    conn.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
+
+
+def _attempt_failed(conn: sqlite3.Connection, user_id: int, now: float) -> None:
+    """After a failed verification: lock once the reserved count reaches the limit."""
+    row = conn.execute("SELECT failed FROM users WHERE id = ?", (user_id,)).fetchone()
+    if row is not None and int(row[0]) >= LOCKOUT_FAILURES:
+        _lock(conn, user_id, now)
+    conn.commit()
+
+
+def _password_ok(conn: sqlite3.Connection, user_id: int) -> None:
+    """A correct password is not a failure: return its reservation, keep earlier ones."""
+    conn.execute("UPDATE users SET failed = MAX(failed - 1, 0) WHERE id = ?", (user_id,))
+    conn.commit()
+
+
+def _attempt_succeeded(conn: sqlite3.Connection, user_id: int) -> None:
+    conn.execute("UPDATE users SET failed = 0, locked_until = 0 WHERE id = ?", (user_id,))
+
+
 def begin_login(
     conn: sqlite3.Connection,
     username: str,
@@ -104,7 +163,7 @@ def begin_login(
     """Verify a password and return a short-lived, single-use MFA challenge."""
     row = conn.execute(
         """
-        SELECT id, pw_hash, failed, locked_until
+        SELECT id, pw_hash
         FROM users WHERE username = ?
         """,
         (username,),
@@ -116,32 +175,16 @@ def begin_login(
 
     user_id = int(row[0])
     password_hash = str(row[1])
-    failed = int(row[2])
-    locked_until = float(row[3])
-    if now < locked_until:
-        raise AuthError("rate_limited")
+    _reserve_attempt(conn, user_id, now)
 
     password_ok: bool = False
     with contextlib.suppress(VerifyMismatchError, VerificationError):
         password_ok = bool(_PASSWORD_HASHER.verify(password_hash, password))
 
     if not password_ok:
-        failed += 1
-        if failed >= LOCKOUT_FAILURES:
-            conn.execute(
-                "UPDATE users SET failed = 0, locked_until = ? WHERE id = ?",
-                (now + LOCKOUT_SECONDS, user_id),
-            )
-        else:
-            conn.execute("UPDATE users SET failed = ? WHERE id = ?", (failed, user_id))
-        conn.commit()
+        _attempt_failed(conn, user_id, now)
         raise AuthError("unauthenticated")
-
-    conn.execute(
-        "UPDATE users SET failed = 0, locked_until = 0 WHERE id = ?",
-        (user_id,),
-    )
-    conn.commit()
+    _password_ok(conn, user_id)
     token = secrets.token_urlsafe(32)
     with _PENDING_MFA_LOCK:
         _PENDING_MFA[_token_hash(token)] = (user_id, now + MFA_TOKEN_SECONDS)
@@ -161,6 +204,7 @@ def complete_mfa(
         raise AuthError("unauthenticated")
 
     user_id = pending[0]
+    _reserve_attempt(conn, user_id, now)
     row = conn.execute(
         "SELECT totp_secret, totp_last_step FROM users WHERE id = ?",
         (user_id,),
@@ -169,6 +213,7 @@ def complete_mfa(
         raise AuthError("unauthenticated")
     step = _matched_totp_step(str(row[0]), code, now)
     if step is None or step <= int(row[1]):
+        _attempt_failed(conn, user_id, now)
         raise AuthError("unauthenticated")
 
     cursor = conn.execute(
@@ -182,6 +227,7 @@ def complete_mfa(
         conn.rollback()
         raise AuthError("unauthenticated")
 
+    _attempt_succeeded(conn, user_id)
     session_token = secrets.token_urlsafe(32)
     conn.execute(
         """
@@ -201,6 +247,7 @@ def reauth(conn: sqlite3.Connection, token: str, code: str, now: float) -> None:
         raise AuthError("unauthenticated")
 
     token_hash = _token_hash(token)
+    _reserve_attempt(conn, subject.user_id, now)
     row = conn.execute(
         """
         SELECT users.totp_secret, users.totp_last_step
@@ -213,6 +260,7 @@ def reauth(conn: sqlite3.Connection, token: str, code: str, now: float) -> None:
         raise AuthError("unauthenticated")
     step = _matched_totp_step(str(row[0]), code, now)
     if step is None or step <= int(row[1]):
+        _attempt_failed(conn, subject.user_id, now)
         raise AuthError("unauthenticated")
 
     cursor = conn.execute(
@@ -225,6 +273,7 @@ def reauth(conn: sqlite3.Connection, token: str, code: str, now: float) -> None:
     if cursor.rowcount != 1:
         conn.rollback()
         raise AuthError("unauthenticated")
+    _attempt_succeeded(conn, subject.user_id)
     conn.execute(
         "UPDATE sessions SET mfa_at = ? WHERE token_hash = ?",
         (now, token_hash),

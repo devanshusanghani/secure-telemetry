@@ -143,7 +143,10 @@ def connect(path: Path, key_file: Path) -> sqlite3.Connection:
     database_path = Path(path)
     database_path.parent.mkdir(parents=True, exist_ok=True)
 
-    conn = sqlcipher.connect(database_path)
+    # check_same_thread=False: FastAPI opens a request's connection in one
+    # threadpool worker and may use it in another. Each connection still
+    # belongs to exactly one request and is never shared concurrently.
+    conn = sqlcipher.connect(database_path, check_same_thread=False)
     try:
         conn.execute(f"PRAGMA key = \"x'{key.hex()}'\"")
         try:

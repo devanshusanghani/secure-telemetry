@@ -64,3 +64,18 @@ def test_no_key_material_in_deploy_dir() -> None:
             data = path.read_bytes()
             assert b"PRIVATE KEY-----" not in data or path.suffix == ".py", path
             assert not path.name.endswith((".pem", ".key", ".bin")), path
+
+
+def test_documented_deploy_steps_are_runnable_as_tsrv() -> None:
+    """Final review: tsrv must read the gateway certs, find the package, and e2e needs a dev venv."""
+    deploy = (ROOT / "deploy" / "deploy.sh").read_text(encoding="utf-8")
+    readme = (ROOT / "deploy" / "README.md").read_text(encoding="utf-8")
+    # A: public gateway certs are copied where the server user can read them.
+    assert re.search(r'install -m 0644 -o tsrv -g tsrv "\$cert" "\$ETC/server/gateway-certs/"', deploy)
+    assert "/etc/secure-telemetry/gateway/gw-" not in readme  # 0750 tgw: tsrv cannot read it
+    assert "--gateway-cert /etc/secure-telemetry/server/gateway-certs/gw-$a.pem" in readme
+    # B: the CLI runs from the app directory (the venv holds dependencies, not the package).
+    assert "cd /opt/secure-telemetry/app" in readme
+    # C: e2e runs from a dev venv that has pytest, not the service venv.
+    assert "venv/bin/python -m pytest" not in readme
+    assert "requirements-dev.txt" in readme

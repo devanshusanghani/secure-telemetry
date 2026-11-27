@@ -26,6 +26,8 @@ step "directories"
 install -d -m 0755 "$OPT" "$OPT/app"
 install -d -m 0750 -o tsrv -g tsrv "$ETC/server"
 install -d -m 0750 -o tgw -g tgw "$ETC/gateway" "$ETC/gateway/home" "$ETC/gateway/home/.ssh"
+# Public gateway certs for register-asset (run as tsrv, which cannot enter $ETC/gateway).
+install -d -m 0750 -o tsrv -g tsrv "$ETC/server/gateway-certs"
 install -d -m 0700 -o tsrv -g tsrv "$VAR"
 
 step "code and virtualenv (Python $(python3 -V 2>&1 | cut -d' ' -f2))"
@@ -59,6 +61,7 @@ for cert in "$SECRETS"/gw-*.pem; do
   case "$cert" in *-key.pem) continue ;; esac
   asset="$(basename "$cert" .pem)"; asset="${asset#gw-}"
   install -m 0644 -o tgw -g tgw "$cert" "$ETC/gateway/"
+  install -m 0644 -o tsrv -g tsrv "$cert" "$ETC/server/gateway-certs/"
   install -m 0600 -o tgw -g tgw "$SECRETS/gw-$asset-key.pem" "$ETC/gateway/"
   install -m 0640 -o root -g tgw "$SECRETS/$asset.env" "$ETC/gateway/"
   ASSETS+=("$asset")

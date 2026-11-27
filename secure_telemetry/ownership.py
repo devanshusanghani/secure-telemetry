@@ -7,12 +7,13 @@ always read from the stored pending offer, never taken from the request.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import hmac
 import json
 import secrets
 import sqlite3
-from collections.abc import Collection
+from collections.abc import Collection, Iterator
 from typing import Any
 
 from secure_telemetry.model import (
@@ -212,6 +213,28 @@ def enroll(
     _audit(conn, subject, Action.ENROLL, asset_id, True, "ok", now)
 
 
+
+@contextlib.contextmanager
+def _immediate(conn: sqlite3.Connection) -> Iterator[None]:
+    """Decide and write under one write lock (BEGIN IMMEDIATE).
+
+    Without it, a concurrent accept can change the owner between this
+    function's check and its write (cancel/offer/grant racing accept).
+    A Denied raised inside has already committed its audit row.
+    """
+    conn.commit()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        yield
+        conn.commit()
+    except Denied:
+        conn.commit()
+        raise
+    except BaseException:
+        conn.rollback()
+        raise
+
+
 def create_grant(
     conn: sqlite3.Connection,
     owner: Subject,
@@ -223,69 +246,74 @@ def create_grant(
     now: float,
 ) -> int:
     """Owner grants a scoped, time-boxed read. Signal names are validated by the caller."""
-    asset = _asset(conn, asset_id)
-    d = _check(conn, owner, Action.GRANT, asset, now)
-    if not d.allow or asset is None:
-        raise _refuse(conn, owner, Action.GRANT, asset_id, d.reason, now)
-    grantee = _user_id(conn, grantee_username)
-    if grantee is None or grantee == owner.user_id or not signals or not modes or not_after <= now:
-        raise _refuse(conn, owner, Action.GRANT, asset_id, "bad_request", now)
-    cur = conn.execute(
-        "INSERT INTO grants(asset_id, grantee_id, signals, modes, not_before, not_after, epoch, "
-        "created_by) VALUES (?,?,?,?,?,?,?,?)",
-        (
-            asset_id,
-            grantee,
-            json.dumps(sorted(signals)),
-            json.dumps(sorted(m.value for m in modes)),
-            now,
-            not_after,
-            asset.epoch,
-            owner.user_id,
-        ),
-    )
-    _audit(conn, owner, Action.GRANT, asset_id, True, "ok", now)
-    return int(cur.lastrowid or 0)
+    with _immediate(conn):
+        asset = _asset(conn, asset_id)
+        d = _check(conn, owner, Action.GRANT, asset, now)
+        if not d.allow or asset is None:
+            raise _refuse(conn, owner, Action.GRANT, asset_id, d.reason, now)
+        grantee = _user_id(conn, grantee_username)
+        bad = grantee is None or grantee == owner.user_id
+        if bad or not signals or not modes or not_after <= now:
+            raise _refuse(conn, owner, Action.GRANT, asset_id, "bad_request", now)
+        cur = conn.execute(
+            "INSERT INTO grants(asset_id, grantee_id, signals, modes, not_before, not_after, "
+            "epoch, created_by) VALUES (?,?,?,?,?,?,?,?)",
+            (
+                asset_id,
+                grantee,
+                json.dumps(sorted(signals)),
+                json.dumps(sorted(m.value for m in modes)),
+                now,
+                not_after,
+                asset.epoch,
+                owner.user_id,
+            ),
+        )
+        _audit(conn, owner, Action.GRANT, asset_id, True, "ok", now)
+        return int(cur.lastrowid or 0)
 
 
 def revoke_grant(conn: sqlite3.Connection, owner: Subject, grant_id: int, now: float) -> None:
-    row = conn.execute("SELECT asset_id FROM grants WHERE id=?", (grant_id,)).fetchone()
-    asset = _asset(conn, str(row[0])) if row else None
-    d = _check(conn, owner, Action.REVOKE, asset, now)
-    if not d.allow or asset is None:
-        raise _refuse(conn, owner, Action.REVOKE, asset.id if asset else None, d.reason, now)
-    conn.execute("DELETE FROM grants WHERE id=?", (grant_id,))
-    _audit(conn, owner, Action.REVOKE, asset.id, True, "ok", now)
+    with _immediate(conn):
+        row = conn.execute("SELECT asset_id FROM grants WHERE id=?", (grant_id,)).fetchone()
+        asset = _asset(conn, str(row[0])) if row else None
+        d = _check(conn, owner, Action.REVOKE, asset, now)
+        if not d.allow or asset is None:
+            raise _refuse(conn, owner, Action.REVOKE, asset.id if asset else None, d.reason, now)
+        conn.execute("DELETE FROM grants WHERE id=?", (grant_id,))
+        _audit(conn, owner, Action.REVOKE, asset.id, True, "ok", now)
 
 
 def offer_transfer(
     conn: sqlite3.Connection, owner: Subject, asset_id: str, buyer_username: str, now: float
 ) -> int:
-    asset = _asset(conn, asset_id)
-    d = _check(conn, owner, Action.OFFER, asset, now)
-    if not d.allow or asset is None:
-        raise _refuse(conn, owner, Action.OFFER, asset_id, d.reason, now)
-    buyer = _user_id(conn, buyer_username)
-    if buyer is None or buyer == owner.user_id:
-        raise _refuse(conn, owner, Action.OFFER, asset_id, "bad_request", now)
-    conn.execute(
-        "UPDATE transfers SET status='expired' WHERE asset_id=? AND status='pending' AND expires<?",
-        (asset_id, now),
-    )
-    try:
-        cur = conn.execute(
-            "INSERT INTO transfers(asset_id, from_id, to_id, epoch, status, expires) "
-            "VALUES (?,?,?,?, 'pending', ?)",
-            (asset_id, owner.user_id, buyer, asset.epoch, now + OFFER_SECONDS),
+    with _immediate(conn):
+        asset = _asset(conn, asset_id)
+        d = _check(conn, owner, Action.OFFER, asset, now)
+        if not d.allow or asset is None:
+            raise _refuse(conn, owner, Action.OFFER, asset_id, d.reason, now)
+        buyer = _user_id(conn, buyer_username)
+        if buyer is None or buyer == owner.user_id:
+            raise _refuse(conn, owner, Action.OFFER, asset_id, "bad_request", now)
+        conn.execute(
+            "UPDATE transfers SET status='expired' "
+            "WHERE asset_id=? AND status='pending' AND expires<?",
+            (asset_id, now),
         )
-    except sqlite3.IntegrityError:
-        raise _refuse(conn, owner, Action.OFFER, asset_id, "conflict", now) from None
-    except Exception as exc:  # sqlcipher3 raises its own IntegrityError class
-        if type(exc).__name__ != "IntegrityError":
-            raise
-        raise _refuse(conn, owner, Action.OFFER, asset_id, "conflict", now) from None
-    _audit(conn, owner, Action.OFFER, asset_id, True, "ok", now)
-    return int(cur.lastrowid or 0)
+        try:
+            cur = conn.execute(
+                "INSERT INTO transfers(asset_id, from_id, to_id, epoch, status, expires) "
+                "VALUES (?,?,?,?, 'pending', ?)",
+                (asset_id, owner.user_id, buyer, asset.epoch, now + OFFER_SECONDS),
+            )
+        except sqlite3.IntegrityError:
+            raise _refuse(conn, owner, Action.OFFER, asset_id, "conflict", now) from None
+        except Exception as exc:  # sqlcipher3 raises its own IntegrityError class
+            if type(exc).__name__ != "IntegrityError":
+                raise
+            raise _refuse(conn, owner, Action.OFFER, asset_id, "conflict", now) from None
+        _audit(conn, owner, Action.OFFER, asset_id, True, "ok", now)
+        return int(cur.lastrowid or 0)
 
 
 def _transfer(conn: sqlite3.Connection, transfer_id: int) -> tuple[Any, ...] | None:
@@ -297,15 +325,21 @@ def _transfer(conn: sqlite3.Connection, transfer_id: int) -> tuple[Any, ...] | N
 
 
 def cancel_transfer(conn: sqlite3.Connection, owner: Subject, transfer_id: int, now: float) -> None:
-    t = _transfer(conn, transfer_id)
-    asset = _asset(conn, str(t[0])) if t else None
-    d = _check(conn, owner, Action.CANCEL, asset, now)
-    if not d.allow or asset is None or t is None:
-        raise _refuse(conn, owner, Action.CANCEL, asset.id if asset else None, d.reason, now)
-    if t[4] != "pending":
-        raise _refuse(conn, owner, Action.CANCEL, asset.id, "conflict", now)
-    conn.execute("UPDATE transfers SET status='cancelled' WHERE id=?", (transfer_id,))
-    _audit(conn, owner, Action.CANCEL, asset.id, True, "ok", now)
+    with _immediate(conn):
+        t = _transfer(conn, transfer_id)
+        asset = _asset(conn, str(t[0])) if t else None
+        d = _check(conn, owner, Action.CANCEL, asset, now)
+        if not d.allow or asset is None or t is None:
+            raise _refuse(conn, owner, Action.CANCEL, asset.id if asset else None, d.reason, now)
+        if t[4] != "pending":
+            raise _refuse(conn, owner, Action.CANCEL, asset.id, "conflict", now)
+        cur = conn.execute(
+            "UPDATE transfers SET status='cancelled' WHERE id=? AND status='pending'",
+            (transfer_id,),
+        )
+        if cur.rowcount != 1:
+            raise _refuse(conn, owner, Action.CANCEL, asset.id, "conflict", now)
+        _audit(conn, owner, Action.CANCEL, asset.id, True, "ok", now)
 
 
 def _clear_grants(conn: sqlite3.Connection, asset_id: str) -> None:
@@ -351,6 +385,7 @@ def audit_for(
     d = _check(conn, owner, Action.READ_AUDIT, asset, now)
     if not d.allow:
         raise _refuse(conn, owner, Action.READ_AUDIT, asset_id, d.reason, now)
+    _audit(conn, owner, Action.READ_AUDIT, asset_id, True, "ok", now)
     rows = conn.execute(
         "SELECT ts, actor, action, outcome, reason FROM audit WHERE asset_id=? ORDER BY id",
         (asset_id,),
