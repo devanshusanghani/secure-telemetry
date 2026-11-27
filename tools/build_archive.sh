@@ -50,12 +50,12 @@ fi
 
 # 4. detect-secrets, judged exactly like tools/check.sh: a finding passes only
 #    if (file, type, hashed_secret) is audited as a false positive.
-(cd "$work" && detect-secrets scan > "$scan")
+(cd "$work" && detect-secrets scan --all-files --exclude-files '(^|/)\.secrets\.baseline$' . > "$scan")
 python3 - "$scan" "$root/.secrets.baseline" <<'PY'
 import json, sys
 scan = json.load(open(sys.argv[1], encoding="utf-8"))
 base = json.load(open(sys.argv[2], encoding="utf-8"))
-key = lambda p, f: (p.replace("\\", "/"), f["type"], f["hashed_secret"])
+key = lambda p, f: (p.replace("\\", "/").removeprefix("./"), f["type"], f["hashed_secret"])
 ok = {key(p, f) for p, rows in base.get("results", {}).items() for f in rows if f.get("is_secret") is False}
 bad = [(p, f["line_number"], f["type"]) for p, rows in scan.get("results", {}).items()
        for f in rows if key(p, f) not in ok]
