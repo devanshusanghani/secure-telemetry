@@ -7,9 +7,11 @@ export PATH="$HOME/.local/bin:$PATH"
 
 rev="${1:-HEAD}"
 out="${2:-secure-telemetry-$(git rev-parse --short "$rev").zip}"
+case "$out" in /*) ;; *) out="$PWD/$out" ;; esac
 root="$(git rev-parse --show-toplevel)"
 work="$(mktemp -d)"
-trap 'rm -rf "$work"' EXIT
+scan="$(mktemp)"
+trap 'rm -rf "$work" "$scan"' EXIT
 
 if [ -n "$(git -C "$root" status --porcelain --untracked-files=no)" ]; then
     echo "note: working tree has uncommitted changes; they are NOT in the archive" >&2
@@ -46,10 +48,21 @@ if [ -n "$big" ]; then
     exit 1
 fi
 
-# 4. detect-secrets against the audited baseline.
-(cd "$work" && cp "$root/.secrets.baseline" .secrets.baseline \
-  && git init -q && git add -A \
-  && python3 -m detect_secrets.pre_commit_hook --baseline .secrets.baseline $(git ls-files))
+# 4. detect-secrets, judged exactly like tools/check.sh: a finding passes only
+#    if (file, type, hashed_secret) is audited as a false positive.
+(cd "$work" && detect-secrets scan > "$scan")
+python3 - "$scan" "$root/.secrets.baseline" <<'PY'
+import json, sys
+scan = json.load(open(sys.argv[1], encoding="utf-8"))
+base = json.load(open(sys.argv[2], encoding="utf-8"))
+key = lambda p, f: (p.replace("\\", "/"), f["type"], f["hashed_secret"])
+ok = {key(p, f) for p, rows in base.get("results", {}).items() for f in rows if f.get("is_secret") is False}
+bad = [(p, f["line_number"], f["type"]) for p, rows in scan.get("results", {}).items()
+       for f in rows if key(p, f) not in ok]
+if bad:
+    print("REFUSED: unaudited secret findings:", *bad, sep="\n  ", file=sys.stderr)
+    sys.exit(1)
+PY
 
-(cd "$work" && rm -rf .git && python3 -c "import shutil,sys; shutil.make_archive(sys.argv[1][:-4], 'zip', '.')" "$root/$out")
+(cd "$work" && python3 -c "import shutil,sys; shutil.make_archive(sys.argv[1][:-4], 'zip', '.')" "$out")
 echo "OK: $out ($(git rev-parse --short "$rev"))"
