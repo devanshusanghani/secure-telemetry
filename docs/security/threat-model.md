@@ -18,8 +18,9 @@ to every subscriber, open debug ports, weak challenge-response).
 | TB2 | Human client ↔ API | HTTPS :9443 | TLS 1.3 server auth; password (argon2id) + TOTP; opaque hashed session; PDP on every route |
 | TB3 | Team laptop (offline CA) ↔ server | Signed leaf certs, policy entries | CA key never leaves the laptop; leaf private keys copied once with 0600 |
 
-The services bind only to `127.0.0.1` and `192.168.1.1`. Campus users reach
-them by SSH to daily-server, not directly.
+The deployed units bind both services to `127.0.0.1` only (the design allowed
+`192.168.1.1` too; the units do not use it). Users and the probe reach them from
+a daily-server shell, not directly.
 
 ## STRIDE
 

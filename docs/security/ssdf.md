@@ -32,7 +32,7 @@ shows it. Gaps are stated, not hidden.
 | PW.6 Compiler and tool settings | ruff security rules (S), mypy strict on the security core, TLS context pinned | `pyproject.toml`, `tls.py` |
 | PW.7 Review and analyze code | Static analysis on every commit; independent review of batch 1 (all Important+ findings fixed in `b5ba212`); whole-branch final review (Task 17) | `tools/check.sh`, review notes |
 | PW.8 Test executable code | Unit → integration → regression → acceptance → pentest → chaos; formal model checking with an attacker; planted-bug checks; committed-tree verification | `docs/vv/` |
-| PW.9 Secure defaults | No registration route; nothing granted by role; TLS 1.3 only; services bound to loopback + lab interface; startup refuses weak key files | `test_no_registration_route`, `test_servers_bind_loopback_and_use_tls_files` |
+| PW.9 Secure defaults | No registration route; nothing granted by role; TLS 1.3 only; services bound to loopback only; startup refuses weak key files | `test_no_registration_route`, `test_servers_bind_loopback_and_use_tls_files` |
 
 ## RV: Respond to vulnerabilities
 

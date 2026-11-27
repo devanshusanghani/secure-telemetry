@@ -45,7 +45,7 @@ Verification methods: **T** test, **A** analysis (including model checking),
 | Ingest time window | −300 s / +30 s | `ingest_server.py` |
 | Gateway stale drop / buffer | 290 s / 10 000 samples, oldest dropped | `gateway/uplink.py` |
 | Identifier syntax | `[A-Za-z0-9_.-]{1,64}` | `ingest_server.py`, `storage.py`, `policy.py` |
-| Ports | ingest 8443, API 9443, loopback + 192.168.1.1 only | `deploy/systemd/` |
+| Ports | ingest 8443, API 9443, bound to 127.0.0.1 (the units do not listen on 192.168.1.1) | `deploy/systemd/` |
 
 ## Out of scope (future requirements)
 

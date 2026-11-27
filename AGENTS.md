@@ -18,7 +18,7 @@ Build secure J1939 telemetry for SYSE 549 so data reaches only the stakeholders 
 - Session: opaque 256-bit token, stored SHA-256-hashed, idle 15 min, absolute 8 h. Fresh MFA for sensitive actions = TOTP verified ≤ 5 min ago.
 - Enrollment code ≥ 128-bit random, stored hashed, 24 h expiry. Transfer offer 24 h expiry, one pending per asset.
 - Ingest `capture_ts` accepted only in [receipt − 300 s, receipt + 30 s]; batch `seq` strictly increasing per asset.
-- Ports: ingest **8443**, API **9443**; bind `127.0.0.1` and `192.168.1.1` on daily-server.
+- Ports: ingest **8443**, API **9443**; the systemd units bind `127.0.0.1` only. Add `192.168.1.1` only if the probe must reach the services from the lab subnet.
 - Pytest markers: `unit integration regression e2e conformance acceptance fuzz pentest chaos`. `e2e`/`conformance` run only when `ST_BASE_URL` is set.
 - Coverage: ≥ 90 % lines on `pdp`, `auth`, `ownership`; ≥ 80 % overall.
 

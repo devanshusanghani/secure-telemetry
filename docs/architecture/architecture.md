@@ -28,7 +28,7 @@ login or a valid certificate.
                                             │ st-api  (user tsrv)  FastAPI/uvicorn TLS 1.3 │
                                             │        │ auth → PDP → filtered reads          │
                                             └────────┼─────────────────────────────────────┘
-                                                     │ HTTPS 127.0.0.1 / 192.168.1.1 :9443
+                                                     │ HTTPS 127.0.0.1:9443               
                                               Human client (curl / CLI) from a daily-server shell
  Team laptop: offline CA (deploy/pki) ── signs server leaf + one client leaf per gateway
 ```
