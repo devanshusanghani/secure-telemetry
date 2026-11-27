@@ -12,6 +12,7 @@ not trusted (and some have no RTC).
 
 from __future__ import annotations
 
+import re
 import subprocess  # fixed argv, no shell  # noqa: S404  # nosec B404
 import threading
 import time
@@ -21,6 +22,9 @@ from queue import Empty, Queue
 from typing import Any
 
 from secure_telemetry.j1939.candump import Frame, parse_line
+
+_IFACE = re.compile(r"[A-Za-z0-9_]{1,15}")  # Linux interface names (IFNAMSIZ - 1)
+_HOST_ALIAS = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,62}")  # an ssh_config Host alias
 
 
 class LogReplaySource:
@@ -47,8 +51,11 @@ class LogReplaySource:
                 if self.speed > 0 and prev is not None and frame.ts > prev:
                     self._sleep((frame.ts - prev) / self.speed)
                 prev = frame.ts
+                # Stamp at the same rate the frames are paced, so a sped-up replay
+                # does not drift into the server's future window (or fall behind it).
+                rate = self.speed if self.speed > 0 else 1.0
                 yield Frame(
-                    base + (frame.ts - first),
+                    base + (frame.ts - first) / rate,
                     frame.channel,
                     frame.can_id,
                     frame.extended,
@@ -68,6 +75,12 @@ class SshCandumpSource:
         backoff: tuple[float, float] = (1.0, 30.0),
         quiet_after: float = 5.0,
     ) -> None:
+        # Defence in depth behind the board's forced command: these values reach
+        # the remote shell, so only plain names are accepted.
+        if not _HOST_ALIAS.fullmatch(host_alias):
+            raise ValueError("ssh host alias must be a plain ssh_config Host name")
+        if not _IFACE.fullmatch(iface):
+            raise ValueError("CAN interface must be a plain interface name")
         self.host_alias, self.iface = host_alias, iface
         self._ssh = ssh_cmd
         self._backoff = backoff
@@ -82,7 +95,7 @@ class SshCandumpSource:
 
     def command(self) -> list[str]:
         """The exact argv: read-only candump, nothing that can transmit."""
-        return [*self._ssh, self.host_alias, "candump", "-L", self.iface]
+        return [*self._ssh, "--", self.host_alias, "candump", "-L", self.iface]
 
     def start(self) -> None:
         if self._thread is None:
@@ -105,6 +118,8 @@ class SshCandumpSource:
                     stderr=subprocess.DEVNULL,
                     stdin=subprocess.DEVNULL,
                     text=True,
+                    encoding="ascii",
+                    errors="replace",  # one bad byte must not kill the reader thread
                 )
                 if self._proc.stdout is None:
                     raise OSError("no stdout from ssh")
@@ -121,8 +136,9 @@ class SshCandumpSource:
                     if self._stop.is_set():
                         break
                 self._proc.wait()
-            except OSError:
-                pass
+            except Exception:  # noqa: BLE001 - any failure: back off and reconnect
+                if self._proc is not None and self._proc.poll() is None:
+                    self._proc.kill()
             if self._stop.is_set():
                 break
             self.restarts += 1

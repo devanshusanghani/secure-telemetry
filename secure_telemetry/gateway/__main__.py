@@ -55,10 +55,14 @@ def pump(
     """
     frames: queue.Queue[Any] = queue.Queue(maxsize=10_000)
 
+    failure: list[BaseException] = []
+
     def reader() -> None:
         try:
             for frame in source:
                 frames.put(frame)
+        except BaseException as exc:  # handed to the main thread, re-raised there
+            failure.append(exc)
         finally:
             frames.put(_END)
 
@@ -86,6 +90,8 @@ def pump(
             last_health = now
     while uplink.buffered and uplink.flush():
         pass
+    if failure:  # a failed source stops the gateway with a non-zero exit
+        raise failure[0]
 
 
 def run(argv: list[str]) -> None:
