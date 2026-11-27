@@ -1,158 +1,134 @@
 ------------------- MODULE OwnershipTransfer -------------------
 EXTENDS FiniteSets, Naturals
 
-CONSTANTS
-    Enrollees,
-    InitialOwner,
-    Successor,
-    NoOwner,
-    NoOffer,
-    InitialGrants,
-    EnrollScope,
-    OfferScope,
-    AcceptScope
+CONSTANTS Enrollees, InitialOwner, Successor, NoOffer, InitialGrants,
+          OfferScope, AcceptScope, MaxTime, MaxOffers
 
 ASSUME InitialOwner \in Enrollees
 ASSUME Successor \in Enrollees
 ASSUME InitialOwner # Successor
 ASSUME InitialGrants \subseteq Enrollees
-ASSUME EnrollScope # OfferScope
-ASSUME EnrollScope # AcceptScope
 ASSUME OfferScope # AcceptScope
+ASSUME MaxOffers \in Nat \ {0}
+Roles == {"owner", "successor", "authentication"}
 
-SessionScopes == {EnrollScope, OfferScope, AcceptScope}
-SessionRights == Enrollees \X SessionScopes
+(* Durable device authority is structural, not a recordHolder flag.
+   alive is a role-keyed map: losing a participant does not remove ownership.
+   Serial IDs distinguish expired offers from later offers at the same version. *)
+VARIABLES device, alive, clock
+vars == <<device, alive, clock>>
 
-VARIABLES owner, tokenValid, sessions, grants, pending, version
-vars == <<owner, tokenValid, sessions, grants, pending, version>>
-
-(* Enrollment status is fixed: both transfer participants are Enrollees.
-   Sessions hold operation-specific authorization established at session creation. *)
 Init ==
-    /\ owner = NoOwner
-    /\ tokenValid = TRUE
-    /\ sessions = {}
-    /\ grants = {}
-    /\ pending = NoOffer
-    /\ version = 0
+    /\ device = [owner |-> InitialOwner, version |-> 1, grants |-> InitialGrants,
+                  sessions |-> {}, pending |-> NoOffer, serial |-> 0]
+    /\ alive = [role \in Roles |-> TRUE]
+    /\ clock = 0
 
-(* Session creation is the authorization point. Each action abstracts successful
-   authentication, including fresh MFA for the sensitive operation; provider and
-   factor validation are not modeled. Initial enrollment requires the asset token. *)
-CreateEnrollSession ==
-    /\ owner = NoOwner
-    /\ tokenValid
-    /\ <<InitialOwner, EnrollScope>> \notin sessions
-    /\ sessions' = sessions \cup {<<InitialOwner, EnrollScope>>}
-    /\ UNCHANGED <<owner, tokenValid, grants, pending, version>>
-
-CreateOfferSession ==
-    /\ owner = InitialOwner
-    /\ version = 1
-    /\ <<InitialOwner, OfferScope>> \notin sessions
-    /\ sessions' = sessions \cup {<<InitialOwner, OfferScope>>}
-    /\ UNCHANGED <<owner, tokenValid, grants, pending, version>>
-
-CreateAcceptSession ==
-    /\ owner = InitialOwner
-    /\ pending = <<Successor, version>>
-    /\ <<Successor, AcceptScope>> \notin sessions
-    /\ sessions' = sessions \cup {<<Successor, AcceptScope>>}
-    /\ UNCHANGED <<owner, tokenValid, grants, pending, version>>
-
-EnrollSessionAllowed ==
-    /\ owner = NoOwner
-    /\ tokenValid
+Session(subject, scope, offerId) ==
+    [subject |-> subject, scope |-> scope, offerId |-> offerId]
+OfferSession == Session(InitialOwner, OfferScope, 0)
+AcceptSession ==
+    Session(Successor, AcceptScope, device.serial)
 
 OfferSessionAllowed ==
-    /\ owner = InitialOwner
-    /\ version = 1
+    /\ alive["owner"] /\ alive["authentication"]
+    /\ device.owner = InitialOwner
+    /\ device.pending = NoOffer
+    /\ device.serial < MaxOffers
 
 AcceptSessionAllowed ==
-    /\ owner = InitialOwner
-    /\ pending = <<Successor, version>>
+    /\ alive["successor"] /\ alive["authentication"]
+    /\ device.pending # NoOffer
+    /\ device.pending.buyer = Successor
+    /\ clock < device.pending.expires
 
-(* Enrollment consumes both the one-time authorization and its scoped session. *)
-Enroll ==
-    /\ owner = NoOwner
-    /\ tokenValid
-    /\ <<InitialOwner, EnrollScope>> \in sessions
-    /\ owner' = InitialOwner
-    /\ tokenValid' = FALSE
-    /\ grants' = InitialGrants
-    /\ version' = 1
-    /\ sessions' = sessions \ {<<InitialOwner, EnrollScope>>}
-    /\ UNCHANGED pending
+CreateOfferSession ==
+    /\ OfferSessionAllowed
+    /\ OfferSession \notin device.sessions
+    /\ device' = [device EXCEPT !.sessions = @ \cup {OfferSession}]
+    /\ UNCHANGED <<alive, clock>>
 
-(* The current owner must use a session authorized for offering transfer. *)
+CreateAcceptSession ==
+    /\ AcceptSessionAllowed
+    /\ AcceptSession \notin device.sessions
+    /\ device' = [device EXCEPT !.sessions = @ \cup {AcceptSession}]
+    /\ UNCHANGED <<alive, clock>>
+
 OfferTransfer ==
-    /\ owner = InitialOwner
-    /\ <<InitialOwner, OfferScope>> \in sessions
-    /\ pending = NoOffer
-    /\ version = 1
-    /\ pending' = <<Successor, version>>
-    /\ sessions' = sessions \ {<<InitialOwner, OfferScope>>}
-    /\ UNCHANGED <<owner, tokenValid, grants, version>>
+    /\ OfferSessionAllowed
+    /\ OfferSession \in device.sessions
+    /\ device' = [device EXCEPT
+                   !.serial = @ + 1,
+                   !.pending = [id |-> device.serial + 1, buyer |-> Successor,
+                                version |-> device.version, expires |-> clock + 1],
+                   !.sessions = @ \ {OfferSession}]
+    /\ UNCHANGED <<alive, clock>>
 
-(* The named successor's accept session authorizes one atomic ownership change.
-   Clear all remaining sessions and old grants to prevent stale authority. *)
+(* This local abstraction requires a participating successor to accept.
+   OwnershipTransferAsync separately permits a submitted, authenticated
+   request to commit after its sender disappears. Only the device commit
+   changes ownership; absence and expiration never undo a completed transfer. *)
 AcceptTransfer ==
-    /\ pending = <<Successor, version>>
-    /\ owner = InitialOwner
-    /\ <<Successor, AcceptScope>> \in sessions
-    /\ owner' = Successor
-    /\ grants' = {}
-    /\ pending' = NoOffer
-    /\ version' = version + 1
-    /\ sessions' = {}
-    /\ UNCHANGED tokenValid
+    /\ AcceptSessionAllowed
+    /\ AcceptSession \in device.sessions
+    /\ device' = [device EXCEPT !.owner = Successor, !.version = @ + 1,
+                   !.grants = {}, !.sessions = {}, !.pending = NoOffer]
+    /\ UNCHANGED <<alive, clock>>
+
+(* Abandonment is resolved by deadline, not by guessing that a party is dead.
+   No successor can use a late acceptance or an old session for the next offer.
+   Clearing authorizations does NOT clear the current owner's title or grants. *)
+ExpireOffer ==
+    /\ device.pending # NoOffer
+    /\ clock >= device.pending.expires
+    /\ device' = [device EXCEPT !.pending = NoOffer, !.sessions = {}]
+    /\ UNCHANGED <<alive, clock>>
+
+LoseParty(role) ==
+    /\ alive[role]
+    /\ alive' = [alive EXCEPT ![role] = FALSE]
+    /\ UNCHANGED <<device, clock>>
+
+Tick ==
+    /\ clock < MaxTime
+    /\ clock' = clock + 1
+    /\ UNCHANGED <<device, alive>>
 
 Next ==
-    \/ CreateEnrollSession
-    \/ CreateOfferSession
-    \/ CreateAcceptSession
-    \/ Enroll
-    \/ OfferTransfer
-    \/ AcceptTransfer
+    \/ CreateOfferSession \/ CreateAcceptSession
+    \/ OfferTransfer \/ AcceptTransfer \/ ExpireOffer \/ Tick
+    \/ \E role \in Roles : LoseParty(role)
 
-Spec ==
-    /\ Init
-    /\ [][Next]_vars
-    /\ WF_vars(CreateAcceptSession)
-    /\ WF_vars(AcceptTransfer)
-
-TypeOK ==
-    /\ owner \in {NoOwner, InitialOwner, Successor}
-    /\ tokenValid \in BOOLEAN
-    /\ sessions \subseteq SessionRights
-    /\ grants \subseteq Enrollees
-    /\ pending \in {NoOffer} \cup ({Successor} \X {1})
-    /\ version \in {0, 1, 2}
+Spec == Init /\ [][Next]_vars /\ WF_vars(ExpireOffer)
 
 TransferSafety ==
-    /\ TypeOK
-    /\ (owner = NoOwner
-        => /\ tokenValid
-           /\ version = 0
-           /\ grants = {})
-    /\ (owner = InitialOwner
-        => /\ ~tokenValid
-           /\ version = 1)
-    /\ (owner = Successor
-        => /\ ~tokenValid
-           /\ version = 2
-           /\ grants = {}
-           /\ sessions = {})
-    /\ (pending = NoOffer
-        \/ /\ owner = InitialOwner
-           /\ pending = <<Successor, version>>)
+    /\ alive \in [Roles -> BOOLEAN]
+    /\ clock \in 0..MaxTime
+    /\ device.owner \in {InitialOwner, Successor}
+    /\ device.version \in {1, 2}
+    /\ device.serial \in 0..MaxOffers
+    /\ (device.owner = InitialOwner <=> device.version = 1)
+    /\ (device.owner = Successor
+        => /\ device.grants = {} /\ device.sessions = {} /\ device.pending = NoOffer)
+    /\ (device.pending = NoOffer
+        \/ /\ device.owner = InitialOwner
+           /\ device.pending.id = device.serial
+           /\ device.pending.buyer = Successor
+           /\ device.pending.version = device.version)
 
-TransferProgress == pending # NoOffer ~> owner = Successor
+AbandonmentSafety ==
+    /\ [] [alive' # alive => UNCHANGED device]_vars
+    /\ [] [ExpireOffer
+           => UNCHANGED <<device.owner, device.version, device.grants>>]_vars
+    /\ [] [device.owner = Successor => device.owner' = Successor]_vars
 
-(* Check that each session-creation action is guarded by its corresponding
-   authorization condition across every behavior admitted by Spec. *)
+(* Conditional progress is expiration, not forced acceptance. Fair scheduling
+   clears any offer once its deadline is reached, even if both humans are lost. *)
+AbandonmentProgress ==
+    (device.pending # NoOffer /\ clock >= device.pending.expires)
+        ~> device.pending = NoOffer
+
 TransferSessionAuthorization ==
-    /\ [] [CreateEnrollSession => EnrollSessionAllowed]_vars
     /\ [] [CreateOfferSession => OfferSessionAllowed]_vars
     /\ [] [CreateAcceptSession => AcceptSessionAllowed]_vars
 

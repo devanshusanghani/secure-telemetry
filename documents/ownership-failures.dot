@@ -1,0 +1,60 @@
+digraph OwnershipFailures {
+    graph [layout=neato, splines=line, overlap=true, bgcolor="white",
+           label="Ownership transfer failure scenarios - independent paths, not captured traffic",
+           labelloc=t, fontname="Arial", fontsize=16];
+    node [fontname="Arial", fontsize=12, shape=box, style=filled, fillcolor="#eef6ff"];
+    edge [fontname="Arial", fontsize=11, arrowsize=0.7];
+
+    c [label="Current owner /\nnamed successor", pos="0,900!"];
+    s [label="Owned device\nOwnership authority", pos="400,900!"];
+    m [label="Authentication authority", pos="780,900!"];
+    d [label="Device-held\nownership record", pos="1160,900!"];
+
+    node [shape=point, width=0.01, label="", style=solid];
+    c1 [pos="0,820!"]; s1 [pos="400,820!"];
+    s2 [pos="400,760!"]; m2 [pos="780,760!"];
+    m3 [pos="780,700!"]; s3 [pos="400,700!"];
+    c4 [pos="0,640!"]; s4 [pos="400,640!"];
+    s5 [pos="400,580!"]; d5 [pos="1160,580!"];
+    d6 [pos="1160,520!"]; s6 [pos="400,520!"];
+    c7 [pos="0,440!"]; s7 [pos="400,440!"];
+    s8 [pos="400,380!"]; d8 [pos="1160,380!"];
+    d9 [pos="1160,320!"]; s9 [pos="400,320!"];
+    c10 [pos="0,240!"]; s10 [pos="400,240!"];
+    s11 [pos="400,180!"]; d11 [pos="1160,180!"];
+    d12 [pos="1160,120!"]; s12 [pos="400,120!"];
+    c13 [pos="0,40!"]; s13 [pos="400,40!"];
+    s14 [pos="400,-20!"]; m14 [pos="780,-20!"];
+    m15 [pos="780,-80!"]; s15 [pos="400,-80!"];
+    c16 [pos="0,-140!"]; s16 [pos="400,-140!"];
+    s17 [pos="400,-200!"]; d17 [pos="1160,-200!"];
+    d18 [pos="1160,-260!"]; s18 [pos="400,-260!"];
+    ce [pos="0,-320!"]; se [pos="400,-320!"]; me [pos="780,-320!"]; de [pos="1160,-320!"];
+
+    edge [style=dashed, color="#aaaaaa", arrowhead=none];
+    c -> c1 -> c4 -> c7 -> c10 -> c13 -> c16 -> ce;
+    s -> s1 -> s2 -> s3 -> s4 -> s5 -> s6 -> s7 -> s8 -> s9 -> s10 ->
+         s11 -> s12 -> s13 -> s14 -> s15 -> s16 -> s17 -> s18 -> se;
+    m -> m2 -> m3 -> m14 -> m15 -> me;
+    d -> d5 -> d6 -> d8 -> d9 -> d11 -> d12 -> d17 -> d18 -> de;
+
+    edge [style=solid, color="#23364d", arrowhead=normal];
+    c1 -> s1 [label="Create scoped session"];
+    s2 -> m2 [label="Verify identity + fresh MFA"];
+    m3 -> s3 [label="Failure / provider unavailable", style=dashed];
+    s4 -> c4 [label="Deny; no ownership mutation", style=dashed, color="#b3261e"];
+    c7 -> s7 [label="Competing offer"];
+    s8 -> d8 [label="Check pending offer"];
+    d9 -> s9 [label="Offer already pending", style=dashed];
+    s10 -> c10 [label="Reject; owner and grants unchanged", style=dashed, color="#b3261e"];
+    c13 -> s13 [label="Accept with stale / wrong-scope session"];
+    s14 -> m14 [label="Verify successor + fresh MFA"];
+    m15 -> s15 [label="Verified", style=dashed];
+    s16 -> s17 [label="Validate named successor and current session"];
+    s17 -> d17 [label="Write new owner and clear old grants"];
+    d18 -> s18 [label="Write/commit failure; rollback old record", style=dashed, color="#b3261e"];
+    s18 -> c16 [label="Transfer denied; old owner remains", style=dashed, color="#b3261e"];
+
+    note [shape=box, style=filled, fillcolor="#fff8df",
+          pos="560,-390!", label="Each group is a separate failure scenario. Failed authorization or rollback preserves current ownership.\nAuthentication may be unavailable independently; its deployment location is unspecified.\nThe asynchronous model covers delayed/lost responses and requests after participant loss."];
+}
