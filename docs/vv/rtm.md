@@ -8,10 +8,10 @@ pytest function names in `tests/`; the same links exist in SysML v2 as
 **Status key:** ✅ passing on the committed tree (local, replay data) ·
 ⏳ needs the deployed system on daily-server (Dev runs it) · ➖ not done.
 
-Status as of commit `aeac83c` (2026-11-27), run on the committed tree (git archive, tiers run
-separately): **249 passed, 3 skipped** (the Windows-only permission test; the two D5 TLC tests,
-which need `TLA2TOOLS` and passed 2/2 in the cloud workspace), 2 deselected (e2e and
-conformance, which need `ST_BASE_URL`).
+Status as of commit `cda53f0` (2026-11-27), run on the committed tree with Python 3.10.12 (the
+daily-server version), tiers run separately: **263 passed, 3 skipped** (the Windows-only
+permission test; the two D5 TLC tests, which need `TLA2TOOLS` and passed 2/2 in the cloud
+workspace), 2 deselected (e2e and conformance, which need `ST_BASE_URL`).
 
 ## Forward trace
 
