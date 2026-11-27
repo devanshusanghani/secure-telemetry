@@ -48,3 +48,23 @@ Reproduce (repo root, Java 11+):
 java -XX:+UseParallelGC -cp tla2tools.jar tlc2.TLC -workers 2 -config models/TelemetryPolicy.cfg models/TelemetryPolicy.tla
 java -XX:+UseParallelGC -cp tla2tools.jar tlc2.TLC -workers 2 -config models/TelemetryPolicy_bug.cfg models/TelemetryPolicy.tla
 ```
+
+## TelemetryPolicy (attacker model, all guards switchable) — run 2026-11-27
+
+TLC2 2026.11.26.020825, OpenJDK, 4 workers, cloud workspace, on the model with
+the guard switches `EpochCheck`, `OwnerCheck`, `BuyerCheck`, `AssetCheck`, the
+grant's asset recorded in `readLog`, `OffersFromOwner`, `TransferOnlyToNamedBuyer`,
+and `SensitiveStep` covering enroll, grant, revoke, offer, cancel and accept.
+
+| Configuration | Result | States generated | Distinct states | Depth |
+| --- | --- | ---: | ---: | ---: |
+| `TelemetryPolicy.cfg` (all guards TRUE) | **No error** | 11,464,921 | 716,048 | 29 |
+| `TelemetryPolicy_bug.cfg` (EpochCheck FALSE) | Invariant `NoStaleAuthority` violated | 9,824 | 1,900 | 9 |
+| `TelemetryPolicy_bug_owner.cfg` (OwnerCheck FALSE) | Invariant `OffersFromOwner` violated | 107 | 48 | 5 |
+| `TelemetryPolicy_bug_buyer.cfg` (BuyerCheck FALSE) | Action property `TransferOnlyToNamedBuyer` violated | 1,922 | 493 | 7 |
+| `TelemetryPolicy_bug_asset.cfg` (AssetCheck FALSE) | Invariant `ReadsAuthorized` violated | 1,316 | 327 | 8 |
+
+Planted-guard check: deleting `o \in fresh` from `Revoke` makes TLC report
+`SensitiveNeedsFreshMfa` violated. `tests/regression/test_reg_d5_model_can_fail.py`
+ran all five configurations (5 passed, 229 s). Results apply only to these
+finite configurations (W14).

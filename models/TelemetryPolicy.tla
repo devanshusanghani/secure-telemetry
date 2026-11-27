@@ -1,25 +1,24 @@
 ------------------ MODULE TelemetryPolicy ------------------
-(* Formal companion of secure_telemetry/pdp.py (spec §5.3-5.5).
+(* Formal companion of secure_telemetry/pdp.py and ownership.py (spec §5.3-5.5).
 
-   The model mirrors the implementation's rule order and checks: ownership
-   changes only via Accept by the named buyer; Accept increments the epoch and
-   invalidates the asset's grants; a read passes only for the owner or a
-   grant whose epoch equals the asset's current epoch; sensitive actions
-   (Enroll/Grant/Offer/Accept) need fresh MFA; an org label (dealer) grants
-   nothing.  Attacker actions are enabled exactly where a pdp.py guard would
-   wrongly allow them, so with the guards in place they never fire.
+   The attacker is any user (the dealer included) taking any action with any
+   arguments: Next lets every user try every Enroll/Grant/Revoke/Offer/Cancel/
+   Accept/Read on every asset. The guards in those actions are the checks
+   pdp.py makes. Four guards are switches, so the model can show that each
+   one is needed (D5: the model must be able to fail):
 
-   EpochCheck is the one configurable guard (pdp.py: grant.epoch ==
-   asset.epoch).  EpochCheck = FALSE removes epoch binding from the
-   implementation: the read guard stops comparing epochs AND the transfer
-   stops invalidating the old owner's grants -- the "owner changed but grants
-   survived" partial-accept state of Review Focus 3.  TLC then shows stale
-   authority surviving a transfer: NoStaleAuthority and ReadsAuthorized fail.
+     EpochCheck - grant.epoch == asset.epoch, and Accept drops old grants
+     OwnerCheck - only the current owner offers / cancels (Kia: dealer offer)
+     BuyerCheck - only the buyer the pending offer names accepts it
+     AssetCheck - a grant authorizes reads of its own asset only
 
-   readLog entries are <<user, asset, signal, epochAtRead, authEpoch>> where
-   authEpoch is the epoch of the grant that authorized the read (-1 marks an
-   owner read); the invariants judge each read by the authority recorded at
-   read time, so later revocations and transfers cannot falsify history. *)
+   With all four TRUE, TLC reports no error. Setting any one to FALSE makes TLC
+   report a named violation (see models/results.md and the _bug_*.cfg files).
+
+   readLog entries are <<user, asset, signal, epochAtRead, authEpoch,
+   authAsset>>: authEpoch/authAsset identify the grant that authorized the
+   read (authEpoch = -1 marks an owner read), so the invariants judge each
+   read by the authority recorded at read time. *)
 
 EXTENDS Integers, FiniteSets
 
@@ -28,19 +27,22 @@ CONSTANTS
     Assets,     \* two assets make cross-asset denial real
     Signals,    \* granted signal scope
     MaxEpoch,   \* epoch cap; Accept is disabled at the cap
-    EpochCheck  \* TRUE = the epoch check is present (good config)
+    EpochCheck, \* TRUE = grant/epoch binding present (good config)
+    OwnerCheck, \* TRUE = only the owner offers and cancels
+    BuyerCheck, \* TRUE = only the named buyer accepts
+    AssetCheck  \* TRUE = a grant is valid for its own asset only
 
 NoOwner == "noOwner"
-NoOffer == [status |-> "noOffer", to |-> NoOwner, epoch |-> 0]
+NoOffer == [status |-> "noOffer", from |-> NoOwner, to |-> NoOwner, epoch |-> 0]
 
 VARIABLES
     owner,    \* Assets -> Users \cup {NoOwner}
     epoch,    \* Assets -> 0..MaxEpoch
     ownerAt,  \* set of <<asset, epoch, user>>: owner during each epoch
     grants,   \* set of [asset, grantee, signal, epoch]
-    offer,    \* Assets -> [status, to, epoch]; status "pending" or "noOffer"
+    offer,    \* Assets -> [status, from, to, epoch]; status "pending" or "noOffer"
     fresh,    \* users whose MFA is fresh; nondeterministic Refresh/Expire
-    readLog   \* <<user, asset, signal, epochAtRead, authEpoch>> of reads
+    readLog   \* <<user, asset, signal, epochAtRead, authEpoch, authAsset>> of reads
 
 vars == <<owner, epoch, ownerAt, grants, offer, fresh, readLog>>
 
@@ -83,16 +85,17 @@ Revoke(o, g, a, s) ==
 
 Offer(o, b, a) ==
     /\ o \in fresh                 \* sensitive: needs fresh MFA
-    /\ o = owner[a]                \* pdp.py: is_owner else no_grant
-    /\ b # o                       \* the buyer is named, and not the owner
+    /\ OwnerCheck => o = owner[a]  \* pdp.py: is_owner else no_grant
+    /\ owner[a] # NoOwner
+    /\ b # o                       \* the buyer is named, and not the offerer
     /\ offer[a].status = "noOffer" \* one pending offer per asset
-    /\ offer' = [offer EXCEPT ![a] = [status |-> "pending", to |-> b, epoch |-> epoch[a]]]
+    /\ offer' = [offer EXCEPT ![a] = [status |-> "pending", from |-> o, to |-> b, epoch |-> epoch[a]]]
     /\ fresh' = fresh \ {o}
     /\ UNCHANGED <<owner, epoch, ownerAt, grants, readLog>>
 
 Cancel(o, a) ==
     /\ o \in fresh
-    /\ o = owner[a]
+    /\ OwnerCheck => o = owner[a]
     /\ offer' = [offer EXCEPT ![a] = NoOffer]
     /\ fresh' = fresh \ {o}
     /\ UNCHANGED <<owner, epoch, ownerAt, grants, readLog>>
@@ -104,7 +107,7 @@ Cancel(o, a) ==
 Accept(b, a) ==
     /\ b \in fresh                 \* sensitive: needs fresh MFA
     /\ offer[a].status = "pending" \* pdp.py _offer_names checks
-    /\ offer[a].to = b             \* only the named buyer
+    /\ BuyerCheck => offer[a].to = b  \* only the named buyer
     /\ offer[a].epoch = epoch[a]   \* offer bound to the current epoch
     /\ b # owner[a]
     /\ epoch[a] < MaxEpoch
@@ -121,11 +124,12 @@ Accept(b, a) ==
    is FALSE.  The log records which grant epoch authorized the read. *)
 Read(u, a, s) ==
     /\ \/ owner[a] \in Users /\ u = owner[a]
-         /\ readLog' = readLog \cup {<<u, a, s, epoch[a], -1>>}
+         /\ readLog' = readLog \cup {<<u, a, s, epoch[a], -1, a>>}
        \/ \E g \in grants :
-            /\ g.asset = a /\ g.grantee = u /\ g.signal = s
-            /\ (IF EpochCheck THEN g.epoch = epoch[a] ELSE TRUE)
-            /\ readLog' = readLog \cup {<<u, a, s, epoch[a], g.epoch>>}
+            /\ AssetCheck => g.asset = a
+            /\ g.grantee = u /\ g.signal = s
+            /\ EpochCheck => g.epoch = epoch[a]
+            /\ readLog' = readLog \cup {<<u, a, s, epoch[a], g.epoch, g.asset>>}
     /\ UNCHANGED <<owner, epoch, ownerAt, grants, offer, fresh>>
 
 Refresh(u) ==
@@ -137,57 +141,6 @@ Expire(u) ==
     /\ UNCHANGED <<owner, epoch, ownerAt, grants, offer, readLog>>
 
 ---------------------------------------------------------------------
-(* Attacker actions.  Each fires only where the corresponding pdp.py guard
-   would WRONGLY allow it; with the guards present they never fire. *)
-
-(* Self-registration: there is no such route (spec §5.7) and an org label
-   grants nothing (Kia).  The account appears but no right is added; the
-   action stutters and cannot touch owner/grants/offer. *)
-SelfRegisterAsDealer(d) ==
-    /\ d \in Users
-    /\ UNCHANGED vars
-
-(* A dealer offers a transfer on an asset it does not own.  pdp.py checks
-   is_owner for OFFER unconditionally, so this can never succeed. *)
-DealerOffer(d, a) ==
-    /\ d \in Users /\ a \in Assets
-    /\ FALSE
-    /\ UNCHANGED vars
-
-(* A replayed accept: the offer is not pending or its epoch is stale.
-   pdp.py checks offer.status == "pending" and offer.epoch == asset.epoch
-   unconditionally, so this can never succeed. *)
-ReplayAccept(b, a) ==
-    /\ b \in Users /\ a \in Assets
-    /\ FALSE
-    /\ UNCHANGED vars
-
-(* Accept by a user the offer does not name.  pdp.py checks
-   offer.to == subject.user_id unconditionally, so it never succeeds. *)
-WrongBuyerAccept(b, a) ==
-    /\ b \in Users /\ a \in Assets
-    /\ FALSE
-    /\ UNCHANGED vars
-
-(* A read leaning on a grant from an older epoch.  Under EpochCheck = TRUE
-   the guard g.epoch = epoch[a] disables it; under FALSE it fires, logs the
-   read at the current epoch with the stale grant's epoch, and violates
-   NoStaleAuthority and ReadsAuthorized. *)
-StaleGrantRead(u, a, s) ==
-    /\ EpochCheck = FALSE
-    /\ u # owner[a]
-    /\ \E g \in grants :
-        /\ g.asset = a /\ g.grantee = u /\ g.signal = s /\ g.epoch # epoch[a]
-        /\ readLog' = readLog \cup {<<u, a, s, epoch[a], g.epoch>>}
-    /\ UNCHANGED <<owner, epoch, ownerAt, grants, offer, fresh>>
-
-(* A read of one asset using a grant issued for a different asset.  pdp.py
-   checks grant.asset_id == asset.id unconditionally, so it never succeeds. *)
-CrossAssetRead(u, a, s) ==
-    /\ FALSE
-    /\ readLog' = readLog \cup {<<u, a, s, epoch[a], epoch[a]>>}
-    /\ UNCHANGED <<owner, epoch, ownerAt, grants, offer, fresh>>
-
 ---------------------------------------------------------------------
 Next ==
     \/ \E u \in Users : \E a \in Assets : Enroll(u, a)
@@ -199,27 +152,33 @@ Next ==
     \/ \E u \in Users : \E a \in Assets : \E s \in Signals : Read(u, a, s)
     \/ \E u \in Users : Refresh(u)
     \/ \E u \in Users : Expire(u)
-    \/ \E d \in Users : SelfRegisterAsDealer(d)
-    \/ \E d \in Users : \E a \in Assets : DealerOffer(d, a)
-    \/ \E b \in Users : \E a \in Assets : ReplayAccept(b, a)
-    \/ \E b \in Users : \E a \in Assets : WrongBuyerAccept(b, a)
-    \/ \E u \in Users : \E a \in Assets : \E s \in Signals : StaleGrantRead(u, a, s)
-    \/ \E u \in Users : \E a \in Assets : \E s \in Signals : CrossAssetRead(u, a, s)
 
 Spec == Init /\ [][Next]_vars
 
-(* Sensitive steps (Enroll/Grant/Offer/Accept) only by users whose MFA is
-   fresh: an action property, so stuttering cannot satisfy it.  It is a
-   tripwire -- dropping the `u \in fresh` guard from any sensitive action
-   makes TLC report it. *)
+(* Sensitive steps (spec §5.4 rule 4: enroll, grant, revoke, offer, cancel,
+   accept) only by users whose MFA is fresh: an action property, so
+   stuttering cannot satisfy it.  Dropping the `u \in fresh` guard from any
+   of the six makes TLC report it. *)
 SensitiveStep(u) ==
     \E a \in Assets :
         \/ Enroll(u, a)
         \/ Accept(u, a)
+        \/ Cancel(u, a)
+        \/ \E o \in Users : Offer(u, o, a)
         \/ \E o \in Users : \E s \in Signals : Grant(u, o, a, s)
+        \/ \E o \in Users : \E s \in Signals : Revoke(u, o, a, s)
 
 SensitiveNeedsFreshMfa ==
     [][ \A u \in Users : SensitiveStep(u) => u \in fresh ]_vars
+
+(* Ownership of an owned asset changes only to the buyer named by a pending
+   offer that the current owner made (Kia: no takeover by anyone else). *)
+TransferOnlyToNamedBuyer ==
+    [][ \A a \in Assets :
+          (owner[a] # NoOwner /\ owner'[a] # owner[a]) =>
+              /\ offer[a].status = "pending"
+              /\ offer[a].from = owner[a]
+              /\ offer[a].to = owner'[a] ]_vars
 
 ---------------------------------------------------------------------
 (* TLC search bounds, not policy: cap the read log, grant set and epoch
@@ -241,10 +200,11 @@ TypeOK ==
         /\ g.signal \in Signals /\ g.epoch \in 0..MaxEpoch
     /\ \A a \in Assets :
         /\ offer[a].status \in {"noOffer", "pending"}
+        /\ offer[a].from \in Users \cup {NoOwner}
         /\ offer[a].to \in Users \cup {NoOwner}
         /\ offer[a].epoch \in 0..MaxEpoch
     /\ fresh \subseteq Users
-    /\ readLog \subseteq Users \X Assets \X Signals \X (0..MaxEpoch) \X ({-1} \cup (0..MaxEpoch))
+    /\ readLog \subseteq Users \X Assets \X Signals \X (0..MaxEpoch) \X ({-1} \cup (0..MaxEpoch)) \X Assets
 
 (* Each asset has exactly one owner (structural: `owner` is a function),
    and that owner was established by an enroll or an accept: the asset's
@@ -255,12 +215,18 @@ OwnerUnique ==
         owner[a] # NoOwner => <<a, epoch[a], owner[a]>> \in ownerAt
 
 (* Every logged read was authorized at read time: by ownership of the
-   asset in that epoch (authEpoch = -1), or by a grant whose epoch equals
-   the read's epoch.  Unconditional: the security property, not the guard. *)
+   asset in that epoch (authEpoch = -1), or by a grant for THIS asset whose
+   epoch equals the read's epoch.  Unconditional: the security property. *)
 ReadsAuthorized ==
     \A r \in readLog :
-        \/ (r[5] = -1 /\ <<r[2], r[4], r[1]>> \in ownerAt)
-        \/ (r[5] # -1 /\ r[5] = r[4])
+        /\ r[6] = r[2]
+        /\ \/ (r[5] = -1 /\ <<r[2], r[4], r[1]>> \in ownerAt)
+           \/ (r[5] # -1 /\ r[5] = r[4])
+
+(* A pending offer was made by the asset's current owner, for this epoch. *)
+OffersFromOwner ==
+    \A a \in Assets :
+        offer[a].status = "pending" => (offer[a].from = owner[a] /\ offer[a].epoch = epoch[a])
 
 (* No stale authority survives: no grant in the set sits at an epoch other
    than its asset's current epoch (Accept must have cleared old grants),

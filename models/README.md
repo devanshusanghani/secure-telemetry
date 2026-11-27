@@ -92,21 +92,29 @@ traffic:
 ## TelemetryPolicy.tla — the attacker model (current, supersedes the two above)
 
 `TelemetryPolicy.tla` mirrors `secure_telemetry/pdp.py` and `ownership.py` with
-two assets, a dealer, and attacker actions next to the honest ones:
-`SelfRegisterAsDealer`, `DealerOffer`, `ReplayAccept`, `WrongBuyerAccept`,
-`StaleGrantRead`, `CrossAssetRead`. Each attacker action is enabled only when
-the guard the implementation relies on is missing, so with the real guards they
-never fire. Invariants: `TypeOK`, `OwnerUnique`, `ReadsAuthorized`,
-`NoStaleAuthority`; action property `SensitiveNeedsFreshMfa`.
+two assets and three users, one of them a dealer. The attacker is any user
+taking any action with any arguments: `Next` lets every user try every enroll,
+grant, revoke, offer, cancel, accept and read on every asset. Invariants:
+`TypeOK`, `OwnerUnique`, `ReadsAuthorized` (a grant authorizes only its own
+asset and epoch), `NoStaleAuthority`, `OffersFromOwner`; action properties
+`SensitiveNeedsFreshMfa` (all six sensitive actions) and
+`TransferOnlyToNamedBuyer`.
 
-`EpochCheck` is the single switch between the good model
-(`TelemetryPolicy.cfg`) and the deliberately broken one
-(`TelemetryPolicy_bug.cfg`). TLC passes the first and finds a counterexample in
-the second, which shows the checks can fail — the old models could not (D5).
+Four guards are switches, and each has a broken configuration that TLC must
+reject with a named violation (defect D5: the model must be able to fail):
+
+| Config | Guard removed | Expected violation |
+| --- | --- | --- |
+| `TelemetryPolicy.cfg` | none | no error |
+| `TelemetryPolicy_bug.cfg` | `EpochCheck` (grant epoch; accept keeps old grants) | `NoStaleAuthority` |
+| `TelemetryPolicy_bug_owner.cfg` | `OwnerCheck` (anyone offers / cancels) | `OffersFromOwner` |
+| `TelemetryPolicy_bug_buyer.cfg` | `BuyerCheck` (anyone accepts) | `TransferOnlyToNamedBuyer` |
+| `TelemetryPolicy_bug_asset.cfg` | `AssetCheck` (grant valid on any asset) | `ReadsAuthorized` |
+
 Results: `results.md`; trace: `traces/`; replayed against the code by
-`tests/regression/test_reg_tlc_stale_grant.py`; TLC itself is run in CI-like
-fashion by `tests/regression/test_reg_d5_model_can_fail.py` when `TLA2TOOLS`
-is set.
+`tests/regression/test_reg_tlc_stale_grant.py`; TLC itself is run for all five
+configurations by `tests/regression/test_reg_d5_model_can_fail.py` when
+`TLA2TOOLS` is set.
 
 | Model element | Implementation | Tests |
 | --- | --- | --- |
