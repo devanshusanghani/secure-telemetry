@@ -1,0 +1,28 @@
+# Known weaknesses
+
+These are the limits of the prototype, stated plainly. Each has the reason it
+was accepted and what would close it. Items marked *(review)* came from the
+independent Fable 5.2 review and were deferred as minor.
+
+| ID | Weakness | Impact | Why accepted | What would close it |
+|---|---|---|---|---|
+| W1 | No certificate revocation (CRL/OCSP). A gateway certificate is revoked by removing its fingerprint from `policy.json` and restarting ingest. | A stolen gateway key works until an operator acts. | Single operator, two-day lab deployment. | Short-lived leaf certs or OCSP stapling; reload the policy on a signal. |
+| W2 | Batch authenticity rests on the mTLS channel only; there is no per-batch signature. | No non-repudiation of stored samples; a compromised server could alter data before sealing it. | Design §5.8: signing adds key management on the device. | Gateway-signed batches (Ed25519) checked at ingest and stored with the row. |
+| W3 | CAN source addresses are not authentication. We pin one SA per signal and drop 0x27, but any node on the bus can claim SA 0x00. | A malicious ECU on the bus can feed false values that look legitimate. | J1939 has no sender authentication; this is a property of the bus. | Out of scope (SecOC-style authenticated CAN, or an IDS on the bus). |
+| W4 | For live assets the gateway runs on daily-server, and traffic to ingest uses loopback; server and gateway keys live on the same host. | Root on daily-server defeats every control. Loopback capture is weaker evidence than a real network segment. | Lab boards belong to other students; nothing may be installed on them (passive policy). | Run the gateway on a team-owned board (bbb_48 or beacon_47 once powered) over the subnet. |
+| W5 | K_db and K_row are files on the same host as the database; there is no HSM and no automated key rotation. | Host compromise exposes the data. | Non-goal (design §2). | TPM/HSM-held keys; envelope rotation of K_row. |
+| W6 | No MFA recovery. A lost TOTP device means the admin re-provisions the account. | The admin is trusted to verify who the person is (IAL2 assumed, demo accounts simulated). | Non-goal. | A recovery-code flow with its own audit trail. |
+| W7 | Single server, fail-closed. | An outage means no access for anyone. | Correct default for a security prototype. | Replication; read-only standby. |
+| W8 | The audit log is append-only at the SQL layer (triggers), not tamper-evident. Someone holding K_db can rebuild the file. | Insider with keys can rewrite history undetected. | Triggers stop application-level tampering, which is the threat in scope. | Hash-chain the audit rows; ship them off-host. |
+| W9 | Asset IDs are not secret; an unknown asset gives 404, a known one 403. | Asset existence can be enumerated. | Design §5.4: the IDs are not sensitive here. | Return 403 uniformly. |
+| W10 | Rate-limit state and lockout counters are in memory per process, and lockout is per account. | A restart resets counters; an attacker can lock a known user out (targeted DoS). | Simple and sufficient for the demo. | Persist counters; per-IP plus per-account limits with backoff. |
+| W11 | Pre-transfer data stays stored (encrypted) and is visible to nobody after the sale; there is no export-before-sale or deletion workflow. | Retention policy undefined; storage grows. | Out of scope; the safe default is "nobody sees it". | An owner export before transfer; a retention job. |
+| W12 | A compromised gateway can backdate samples up to 300 s. Samples dated before a transfer are stamped with the old epoch. | It can hide up to 5 min of post-sale data from the buyer (nobody else can read it either). | The window is needed for buffering through outages. | Shorter window; server-side monotonic capture checks per asset. |
+| W13 | On Windows the key-file permission check is skipped with a warning. | Weak permissions on a Windows dev box go unnoticed. | Production target is Linux. | NTFS ACL check. |
+| W14 | TLC results hold only for the bounded configuration (3 users, 2 assets, 1 signal, epoch ≤ 2). | Bugs that need larger state spaces could be missed. | 4 users × 2 signals did not finish in time. | TLAPS proof of `OwnerUnique ∧ NoStaleAuthority` (cut line), or Apalache. |
+| W15 | One corrupted sample row makes the whole read fail with 500 *(review)*. | Availability: one bad row blocks a query. | Failing loudly is safer than silently skipping tampered rows. | Skip and audit undecryptable rows. |
+| W16 | AES-GCM nonces are random 96-bit; the per-key message limit is not enforced *(review)*. | Theoretical nonce collision after ~2³² rows under one K_row. | Far beyond prototype volume. | Counter-based nonces or key rotation by row count. |
+| W17 | The distinct-key-file check compares resolved paths, not inodes, so a hard link to the same file passes *(review)*. | Misconfiguration not caught. | Operator error only. | Compare `st_dev`/`st_ino`. |
+| W18 | Some TLS tests assert weakly (e.g. only that a handshake fails, not why), and the property-test harness has no self-checks for its own generators *(review)*. | Weaker evidence. | Planted-bug checks covered the important paths. | Tighten assertions; add generator self-tests. |
+| W19 | No test for an expired gateway certificate. | Expiry handling is assumed from the `ssl` library. | Time. | A leaf with `not_after` in the past in `tests/helpers/pki.py`. |
+| W20 | Coverage was not measured on the final tree; mutation testing used hand-planted bugs, not `mutmut`. | Coverage claims unproven. | Time. | `pytest --cov` with the gate from the design; a `mutmut` run on `pdp` and `ownership`. |
