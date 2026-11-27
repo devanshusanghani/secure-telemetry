@@ -41,6 +41,8 @@ class Ingest:
     other_gateway_ctx: ssl.SSLContext  # publish, bound to A-BRK-51
     unlisted_ctx: ssl.SSLContext  # trusted CA, not in the policy
     ca_cert: Path
+    gateway_cert: Path | None = None  # the publish-capable A-ENG-45 leaf
+    gateway_key: Path | None = None
 
 
 @pytest.fixture
@@ -89,6 +91,7 @@ def ingest(pki, tmp_path: Path):
         url=f"https://localhost:{port}", host="localhost", port=port, db_path=db_path,
         db_key=db_key, row_key=row_key, gateway_ctx=ctx("gw-eng45"), reader_ctx=ctx("reader"),
         other_gateway_ctx=ctx("gw-brk51"), unlisted_ctx=ctx("unlisted"), ca_cert=pki.ca_cert,
+        gateway_cert=leaves["gw-eng45"][0], gateway_key=leaves["gw-eng45"][1],
     )
     server.shutdown()
     server.server_close()

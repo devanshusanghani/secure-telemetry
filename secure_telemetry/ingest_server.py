@@ -92,15 +92,29 @@ def db_ident_ok(value: str) -> bool:
     return bool(_IDENT.fullmatch(value))
 
 
-def _parse_batch(raw: bytes) -> tuple[str, int, list[dict[str, Any]]]:
+MAX_SEQ = 2**53  # JSON-safe integer bound; also keeps seq inside SQLite INTEGER
+
+
+def _decode_batch(raw: bytes) -> dict[str, Any]:
+    """Parse the JSON and return the document if it names an asset; nothing else yet.
+
+    The asset is compared with the certificate's binding BEFORE the rest of the
+    body is validated, so a malformed batch for another asset is still a 403.
+    """
     try:
         doc = json.loads(raw, parse_constant=lambda _c: (_ for _ in ()).throw(ValueError()))
-    except (ValueError, UnicodeDecodeError):
+    except (ValueError, UnicodeDecodeError, RecursionError):
         raise _BadRequest from None
-    if not isinstance(doc, dict) or set(doc) != {"asset_id", "seq", "samples"}:
+    if not isinstance(doc, dict) or not isinstance(doc.get("asset_id"), str):
         raise _BadRequest
-    asset_id, seq, samples = doc["asset_id"], doc["seq"], doc["samples"]
-    if not isinstance(asset_id, str) or type(seq) is not int or seq < 0:
+    return doc
+
+
+def _validate_batch(doc: dict[str, Any]) -> tuple[int, list[dict[str, Any]]]:
+    if set(doc) != {"asset_id", "seq", "samples"}:
+        raise _BadRequest
+    seq, samples = doc["seq"], doc["samples"]
+    if type(seq) is not int or not 0 <= seq <= MAX_SEQ:
         raise _BadRequest
     if not isinstance(samples, list) or not 1 <= len(samples) <= MAX_SAMPLES:
         raise _BadRequest
@@ -111,9 +125,21 @@ def _parse_batch(raw: bytes) -> tuple[str, int, list[dict[str, Any]]]:
             raise _BadRequest
         for k in ("ts", "value"):
             v = s[k]
-            if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
+            if isinstance(v, bool) or not isinstance(v, (int, float)):
                 raise _BadRequest
-    return asset_id, seq, samples
+            try:
+                if not math.isfinite(v):
+                    raise _BadRequest
+            except OverflowError:  # an int too large for a float
+                raise _BadRequest from None
+    return seq, samples
+
+
+def _parse_batch(raw: bytes) -> tuple[str, int, list[dict[str, Any]]]:
+    """Decode and fully validate (used by tests and tools)."""
+    doc = _decode_batch(raw)
+    seq, samples = _validate_batch(doc)
+    return doc["asset_id"], seq, samples
 
 
 class IngestServer(ThreadingHTTPServer):
@@ -161,6 +187,17 @@ class _Handler(BaseHTTPRequestHandler):
         # "ip:port <request line> <status>" - the client port lets
         # tools/pcap_to_sequence.py join this line to the captured connection.
         log.info("%s:%s %s", self.client_address[0], self.client_address[1], format % args)
+
+    _STD_CODES = {404: "not_found", 413: "too_large", 429: "rate_limited"}
+
+    def send_error(self, code: int, message: str | None = None, explain: str | None = None) -> None:
+        """Replace the stdlib HTML error page with the uniform JSON body."""
+        self.close_connection = True
+        status = code if code in (400, 404, 405, 411, 413, 414, 431, 501) else 400
+        name = self._STD_CODES.get(status, "bad_request" if status < 500 else "not_found")
+        if status == 501:  # unsupported method: answer as an unknown route
+            status, name = 404, "not_found"
+        self._send(status, {"error": name})
 
     def _send(self, status: int, payload: dict[str, Any]) -> None:
         body = json.dumps(payload).encode()
@@ -213,30 +250,40 @@ class _Handler(BaseHTTPRequestHandler):
         if not self.server.limiter.allow(ident.fingerprint, time.monotonic()):
             self._deny(429, "rate_limited", ident, "rate limit")
             return
-        length = self.headers.get("Content-Length")
-        if length is None or not length.isdigit():
-            self._send(411 if length is None else 400, {"error": "bad_request"})
-            return
-        if int(length) > MAX_BODY_BYTES:
+        header = self.headers.get("Content-Length")
+        if header is None or not re.fullmatch(r"[0-9]{1,10}", header):
             self.close_connection = True
-            if int(length) <= MAX_DRAIN_BYTES:  # drain so the client can read the 413
-                remaining = int(length)
+            self._send(411 if header is None else 400, {"error": "bad_request"})
+            return
+        length = int(header)
+        if length > MAX_BODY_BYTES:
+            self.close_connection = True
+            if length <= MAX_DRAIN_BYTES:  # drain so the client can read the 413
+                remaining = length
                 while remaining > 0:
                     chunk = self.rfile.read(min(65536, remaining))
                     if not chunk:
                         break
                     remaining -= len(chunk)
-                self._send(413, {"error": "too_large"})
+            self._send(413, {"error": "too_large"})
             return
-        raw = self.rfile.read(int(length))
+        raw = self.rfile.read(length)
         try:
-            asset_id, seq, samples = _parse_batch(raw)
+            doc = _decode_batch(raw)
         except _BadRequest:
             self._send(400, {"error": "bad_request"})
             return
-        if asset_id != ident.asset:  # authorization before any content validation
-            self._audit_deny(ident, asset_id, "wrong_asset", now)
+        asset_id = doc["asset_id"]
+        if asset_id != ident.asset:  # authorization before the rest of the body is checked
+            # Audited under the caller's own asset: a gateway must not be able to
+            # write rows into another owner's audit log.
+            self._audit_deny(ident, ident.asset, "wrong_asset", now)
             self._deny(403, "forbidden", ident, "certificate bound to another asset")
+            return
+        try:
+            seq, samples = _validate_batch(doc)
+        except _BadRequest:
+            self._send(400, {"error": "bad_request"})
             return
         try:
             allowed = signal_ids(asset_id)
@@ -250,8 +297,8 @@ class _Handler(BaseHTTPRequestHandler):
             return
         try:
             self._store(ident, asset_id, seq, samples, now)
-        except Exception:  # noqa: BLE001 - never leak internals
-            log.exception("ingest failure")
+        except Exception as exc:  # noqa: BLE001 - never leak internals
+            log.error("ingest failure: %s", type(exc).__name__)  # no traceback, paths or SQL
             self._send(500, {"error": "internal"})
 
     def _store(
@@ -290,7 +337,8 @@ class _Handler(BaseHTTPRequestHandler):
                     "ON CONFLICT(asset_id) DO UPDATE SET last_seq=excluded.last_seq",
                     (asset_id, seq),
                 )
-                conn.commit()
+                # No commit here: the seq advance and the samples commit together in
+                # store_samples, so a failed store can be retried with the same seq.
                 rows = [
                     Sample(
                         asset_id,
