@@ -31,3 +31,5 @@ This is an append-only decision log. Add dated entries under the relevant headin
 ## Build log
 
 - 2026-11-26 T1: D4 fixed (`test_reg_d4_secret_paths_ignored`). Ruff uses an explicit rule set (E,F,W,I,UP,B,S,SIM); EXE rules off because the Windows-mounted checkout marks every file executable. Secret scan gate uses `.secrets.baseline`; only human-audited false positives (`"is_secret": false`) may stay in it.
+- 2026-11-27 T15–T16: SysML v2 set committed (1eb09d7). SE/SSDLC docs committed (948c04d): `docs/requirements/` (SN-01..14, STR-001..018), `docs/vv/rtm.md` + `vv-plan.md`, `docs/security/` (STRIDE T1–T30, weaknesses W1–W20, assumptions A1–A11, SSDF), `docs/architecture/architecture.md`, `docs/post-prototype-review.md` (part 2 after the demo).
+- 2026-11-27 T17 (partial): `tools/build_archive.sh REV OUT.zip` builds the submission from a commit and refuses keys/DBs/captures/raw CAN/>2 MB files and any unaudited detect-secrets finding. Committed tree: 249 passed, 3 skipped.
