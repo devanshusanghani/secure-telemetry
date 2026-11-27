@@ -26,15 +26,16 @@ def pgn_of(can_id: int) -> int:
     """Parameter Group Number of a 29-bit extended CAN id.
 
     PDU1 (PDU Format < 0xF0) carries a destination address in the PS byte,
-    which is therefore NOT part of the PGN; PDU2 keeps it. The data-page bit
-    (bit 25) is part of the PGN in both formats.
+    which is therefore NOT part of the PGN; PDU2 keeps it. The data page (DP,
+    bit 24) and extended data page (EDP, bit 25) are PGN bits 16-17 in both
+    formats, so a page-1 frame never aliases a page-0 catalog PGN.
     """
     pf = (can_id >> 16) & 0xFF
     ps = (can_id >> 8) & 0xFF
-    dp = (can_id >> 25) & 1
+    page = (can_id >> 24) & 0x3  # EDP | DP
     if pf < 0xF0:  # PDU1: PS is a destination address
-        return (dp << 16) | (pf << 8)
-    return (dp << 16) | (pf << 8) | ps
+        return (page << 16) | (pf << 8)
+    return (page << 16) | (pf << 8) | ps
 
 
 def sa_of(can_id: int) -> int:

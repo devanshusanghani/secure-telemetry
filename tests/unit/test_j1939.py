@@ -132,3 +132,27 @@ def test_signal_ids_engine_and_brakes() -> None:
     brk = Catalog.for_asset("A-BRK-51")
     ebc1 = brk.by_pgn_sa[(61441, 0x0B)]
     assert {s.id for s in ebc1} == {"brake_pedal", "abs_active"}
+
+
+@pytest.mark.parametrize(
+    ("can_id", "pgn"),
+    [
+        (0x19FEF100, 0x1FEF1),  # DP=1 (bit 24): page-1 PGN, must not alias 65265 (CCVS1)
+        (0x0DF00400, 0x1F004),  # DP=1: must not alias 61444 (EEC1)
+        (0x19EA0027, 0x1EA00),  # DP=1, PDU1 (PS is a destination, not in the PGN)
+        (0x1AFEF100, 0x2FEF1),  # EDP=1 (bit 25)
+    ],
+)
+def test_data_page_bits_are_part_of_the_pgn(can_id: int, pgn: int) -> None:
+    assert pgn_of(can_id) == pgn
+
+
+def test_page_one_frame_is_not_decoded_as_a_catalog_signal() -> None:
+    """A DP=1 frame with the CCVS1 PF/PS must not fabricate a vehicle_speed sample."""
+    from secure_telemetry.gateway.pipeline import Pipeline
+    from secure_telemetry.j1939.candump import parse_line
+    from secure_telemetry.j1939.catalog import Catalog
+
+    frame = parse_line("(1.0) can1 19FEF100#FF00200000000000")
+    assert frame is not None
+    assert Pipeline(Catalog.for_asset("A-S01")).process(frame) == []
