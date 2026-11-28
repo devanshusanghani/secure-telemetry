@@ -38,7 +38,7 @@ flowchart LR
 	Users -->|TLS + verified MFA session| Port
 	Gateway -->|authorized live or device-stored response| Users
 	Port -->|authorized server-stored response| Users
-	Policy[Current owner grants + ownership version]
+	Policy[Owned device: authoritative owner grants + ownership version]
 	Policy -.-> Gateway
 	Policy -.-> Port
 ```
@@ -162,6 +162,57 @@ boundaries.
 ## Access Levels and Ownership Defaults
 
 Proposed transfer default: previous grants do not survive transfer; the successor explicitly reauthorizes recipients. Historical telemetry does not automatically pass to the successor, and delayed pre-transfer data must not be exposed as new-owner data. Every access port checks current ownership/grant state and fails closed if it cannot establish authority. Define the cutover and revocation deadline before testing.
+
+## WBS 1.6: Device-held ownership authority
+
+The [ownership models](./models/README.md) now initialize every device with
+an owner (for example a dealer/manufacturer) at version 1. First customer
+acquisition is ordinary transfer; no unowned/enrollment-token state is modeled.
+The Python service and sequence diagrams retain the earlier enrollment flow;
+matching their initialization to the revised models remains follow-up work.
+
+The device-local [ownership authority](./secure_telemetry/ownership.py) has encrypted
+transactional state in a dedicated device-held SQLite database. Deploy
+`DeviceOwnershipService` on the owned device with a fixed asset identity,
+local records/key, and trusted availability checks. No central broker or
+server copy can take over authority. Device outages block operations without
+erasing ownership; ordinary restart cannot recreate missing records.
+It implements asset-bound,
+15-minute single-use enrollment authorization, current-owner offers,
+named-successor acceptance, and repeat transfers. Authentication is injected
+through a separate logical `AuthenticationAuthority` contract; the Python
+service does not assume that authority runs on the device. Identity
+verification and successor-registry lookups occur outside the device database
+transaction, then identity/scope/freshness are rechecked during the operation.
+No remote authentication transport is implemented. Acceptance commits
+owner/version changes and clears old grant
+references and operation sessions atomically. Cutover is successful commit;
+stale or unreachable authority is denied without an offline grace period.
+
+This is an in-process API, not new public HTTP functionality. WBS 1.4/1.5
+must supply real grant/session/authentication integrations and wire each endpoint; existing
+telemetry routes still use the coarse certificate allowlist. No test MFA
+adapter is shipped in production code. Historical telemetry is not relabeled
+or automatically authorized by ownership change.
+
+See [implementation and teammate contracts](./documents/ownership-transfer.md),
+the [happy-path diagram](./documents/ownership-happy.svg), and the
+[failure-path diagram](./documents/ownership-failures.svg). Graphviz DOT sources
+and rendering commands accompany the diagrams. They illustrate modeled/tested
+actions, not captured lab traffic. The ownership models now check device-held
+authority and participant abandonment rather than device-availability toggles; a
+[bounded refinement](./models/OwnershipTransferRefined.tla) checks expiry,
+competing successors, repeat transfers, and atomic invalidation. Model results
+and implementation/deployment limitations remain explicit.
+
+The [asynchronous ownership protocol model](./models/OwnershipTransferAsync.tla)
+adds message loss/reordering, delayed authentication, crashes, stable request
+IDs, acknowledgment recovery, and deadline-based abandonment cleanup.
+Expired offers can be replaced without changing the owner; late acceptance
+cannot target a replacement offer. Those expiration/replacement rules are
+not yet implemented in Python or the diagrams. These protocol behaviors are checked
+separately from local atomic commits; their transport and durable retry-outcome
+implementation remain follow-up work.
 
 ## Model First: TLA+ and TLC
 
