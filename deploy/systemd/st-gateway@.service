@@ -1,0 +1,35 @@
+[Unit]
+Description=Secure Telemetry gateway for asset %i (passive CAN read, mTLS upload)
+After=st-ingest.service
+
+[Service]
+Type=simple
+User=tgw
+Group=tgw
+WorkingDirectory=/opt/secure-telemetry/app
+EnvironmentFile=/etc/secure-telemetry/gateway/%i.env
+ExecStart=/opt/secure-telemetry/venv/bin/python -m secure_telemetry gateway --asset %i $GATEWAY_SOURCE_ARGS --url https://127.0.0.1:8443/v1/ingest --ca /etc/secure-telemetry/gateway/ca.pem --cert /etc/secure-telemetry/gateway/gw-%i.pem --key /etc/secure-telemetry/gateway/gw-%i-key.pem
+# The ssh client reads /etc/secure-telemetry/gateway/ssh (config + restricted keys) via HOME.
+Environment=HOME=/etc/secure-telemetry/gateway/home
+ReadOnlyPaths=/etc/secure-telemetry/gateway
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictSUIDSGID=yes
+LockPersonality=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+SystemCallArchitectures=native
+UMask=0077
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

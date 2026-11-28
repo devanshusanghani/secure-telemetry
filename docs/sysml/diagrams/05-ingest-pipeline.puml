@@ -1,0 +1,127 @@
+@startuml 05-ingest-pipeline
+' Activity: CAN frame -> sealed row (docs/sysml/05-actions.sysml IngestPipeline)
+skinparam monochrome true
+skinparam shadowing false
+skinparam activity {
+  BackgroundColor White
+  BorderColor Black
+  DiamondBackgroundColor White
+  DiamondBorderColor Black
+}
+
+title gateway pipeline + uplink + ingest server checks\n(gateway/pipeline.py, gateway/uplink.py, ingest_server.py)
+
+|gateway (uid tgw)|
+start
+:read one candump line
+(source: ssh candump -L / replay / socketcan,
+all read-only);
+if (parse_line() -> Frame?) then (no)
+  :count malformed, skip
+(never raises);
+  stop
+else (yes)
+endif
+if (29-bit extended id?) then (no)
+  :count unwanted
+(11-bit cluster traffic\nis not J1939);
+  stop
+else (yes)
+endif
+if (sa_of(can_id) == 0x27?) then (yes)
+  :**drop, count mitm_dropped**
+(before ANY decoding: no catalog\ncan ever whitelist the MITM device);
+  stop
+else (no)
+endif
+if ((PGN, SA) in per-asset catalog?) then (no)
+  :count unwanted;
+  stop
+else (yes)
+endif
+:decode each cataloged signal
+raw_value(): None when field outside data
+or raw > 0xFA / 0xFAFF / 0xFAFFFFFF
+(J1939-71 not-available -> count
+not_available, NO fabricated value);
+:scale and offset
+gives DecodedSample(signal, ts, value);
+:bounded buffer (max 10 000, memory only,
+oldest dropped + counted when full);
+:flush every ~1 s: drop ts older than 290 s;
+:batch <= 2000 samples,
+body (asset_id, seq, samples),
+seq = max(last+1, wallclock ms):
+never reused across restarts;
+
+|daily-server (uid tsrv)|
+:POST /v1/ingest over mTLS :8443;
+if (TLS 1.3 handshake OK,\ncert fingerprint in policy,\npublish action + bound asset?) then (no)
+  :**403 {"error":"forbidden"}**\nunlisted or untrusted cert;
+  stop
+else (yes)
+endif
+if (token bucket (20/s per fingerprint)\nhas a token?) then (no)
+  :**429 {"error":"rate_limited"}**;
+  stop
+else (yes)
+endif
+if (Content-Length <= 1 MiB?) then (no)
+  :**413 {"error":"too_large"}**\n(drained up to 4 MiB so the\ngateway can read the answer);
+  stop
+else (yes)
+endif
+if (JSON decodes and names\nan asset_id string?) then (no)
+  :**400 {"error":"bad_request"}**;
+  stop
+else (yes)
+endif
+if (body asset_id == the asset this\ncertificate is bound to?\n(authorization before content checks)) then (no)
+  :**403 {"error":"forbidden"}**\nreason "wrong_asset", audited\nunder the caller's own asset;
+  stop
+else (yes)
+endif
+if (exact shape, 0 <= seq <= 2^53,\nfinite ts/value, 1..2000 samples?) then (no)
+  :**400 {"error":"bad_request"}**;
+  stop
+else (yes)
+endif
+if (every signal in that asset's\ncatalog (signal_ids)?) then (no)
+  :**400 {"error":"bad_request"}**;
+  stop
+else (yes)
+endif
+if (every ts within\n[receipt-300 s, receipt+30 s]?) then (no)
+  :**400 {"error":"bad_request"}**\nstale or future timestamps;
+  stop
+else (yes)
+endif
+if (decide(gateway, ingest, asset):\nasset registered, gateway_asset == asset?) then (no)
+  :**403 {"error":"forbidden"}**\nreason audited;
+  stop
+else (yes)
+endif
+:BEGIN IMMEDIATE on ingest_seq;
+if (seq > last_seq for asset?) then (no)
+  :**409 {"error":"conflict"}**\nreason "replay", audited;
+  stop
+else (yes)
+endif
+:epoch_at(asset, ts): epoch whose interval\ncontains the capture time;
+:seal each sample AES-256-GCM (K_row),\nAAD asset|epoch|signal|seq|ts;\ncommit seq advance + rows together\n(a failed store can be retried);
+:201 {"stored": n};
+
+|gateway (uid tgw)|
+if (status 201?) then (yes)
+  :pop batch (sent);
+  stop
+else (400 or 413?)
+endif
+if (status 400 or 413?) then (yes)
+  :pop batch (rejected:\nbad data is never accepted);
+  stop
+else (403 / 409 / 429 / 5xx)
+  :keep batch, retry later\n(failures counted);
+  stop
+endif
+@enduml

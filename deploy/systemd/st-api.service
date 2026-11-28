@@ -1,0 +1,32 @@
+[Unit]
+Description=Secure Telemetry reader/owner API (TLS 1.3, port 9443, loopback)
+After=network-online.target
+
+[Service]
+Type=simple
+User=tsrv
+Group=tsrv
+WorkingDirectory=/opt/secure-telemetry/app
+ExecStart=/opt/secure-telemetry/venv/bin/python -m secure_telemetry api --host 127.0.0.1 --port 9443 --tls-certificate /etc/secure-telemetry/server/server.pem --tls-private-key /etc/secure-telemetry/server/server-key.pem --db /var/lib/secure-telemetry/telemetry.db --db-key /etc/secure-telemetry/server/k_db.bin --row-key /etc/secure-telemetry/server/k_row.bin
+ReadWritePaths=/var/lib/secure-telemetry
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictSUIDSGID=yes
+LockPersonality=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+SystemCallArchitectures=native
+UMask=0077
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

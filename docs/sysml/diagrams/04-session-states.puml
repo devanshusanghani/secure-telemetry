@@ -1,0 +1,43 @@
+@startuml 04-session-states
+' Session lifecycle state machine (docs/sysml/04-states.sysml SessionLifecycle; auth.py constants)
+skinparam monochrome true
+skinparam shadowing false
+skinparam state {
+  BackgroundColor White
+  BorderColor Black
+}
+
+[*] --> LoggedOut
+
+state "LoggedOut\nno session row\n401 unauthenticated" as LoggedOut
+state "MfaPending\nmfa_token issued\nsingle-use, 120 s,\nprocess-local only" as MfaPending
+state Active {
+  state "FreshMfa\nmfa_at <= 300 s old\nsensitive actions allowed" as FreshMfa
+  state "StaleMfa\nsensitive actions denied\nstale_mfa (403)" as StaleMfa
+  FreshMfa --> StaleMfa : 300 s pass\n(now - mfa_at > MFA_FRESH_SECONDS)
+  StaleMfa --> FreshMfa : POST /v1/auth/reauth\nnon-replayed TOTP\n-> mfa_at := now (204)
+}
+state "Expired\nrow deleted by resolve_session()\ntoken worthless" as Expired
+
+LoggedOut --> MfaPending : POST /v1/auth/login\nArgon2id password OK\n(5 failed password/TOTP attempts\n-> 900 s lockout, 429 rate_limited)
+MfaPending --> LoggedOut : mfa_token expires (120 s)\nor is reused
+MfaPending --> Active : POST /v1/auth/mfa\nTOTP accepted (±1 step,\nno replay: totp_last_step\nadvances) -> session token\n(stored SHA-256-hashed)
+Active --> Expired : idle > 900 s\nor age > 28800 s (8 h)
+Active --> LoggedOut : POST /v1/auth/logout\n(204)
+Active --> LoggedOut : 5 failed reauths on this session,\nor account locked by TOTP guessing\n(session row deleted)
+Expired --> LoggedOut
+
+note right of Active
+  A session is authentication only: every
+  request is re-evaluated by decide(), so
+  revocation of authority is immediate.
+  Reads stay allowed in StaleMfa; only
+  grant/revoke/offer/cancel/accept/enroll
+  demand fresh MFA.
+end note
+note bottom of MfaPending
+  tests/unit/test_auth.py::test_mfa_token_single_use,
+  test_mfa_token_expires_after_120s,
+  test_totp_replay_same_step_rejected
+end note
+@enduml

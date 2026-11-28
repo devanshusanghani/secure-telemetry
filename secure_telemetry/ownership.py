@@ -1,436 +1,409 @@
+"""Enrollment, scoped grants, atomic ownership transfer and the audit log.
+
+Every public function asks pdp.decide() first, writes exactly one audit row
+(allow or deny), and raises Denied(reason) on deny. The buyer for an accept is
+always read from the stored pending offer, never taken from the request.
+"""
+
+from __future__ import annotations
+
+import contextlib
 import hashlib
 import hmac
 import json
-import logging
-import math
 import secrets
-import time
-from contextlib import contextmanager
-from dataclasses import asdict, dataclass
-from pathlib import Path
-from typing import Callable, Iterator, Literal, Protocol
+import sqlite3
+from collections.abc import Collection, Iterator
+from typing import Any
 
-from secure_telemetry.ownership_storage import OwnershipError, OwnershipStore
+from secure_telemetry.model import (
+    Action,
+    AssetState,
+    Decision,
+    GrantView,
+    Mode,
+    OfferView,
+    Subject,
+)
+from secure_telemetry.pdp import decide
 
-
-Scope = Literal["enroll", "offer", "accept"]
-_LOGGER = logging.getLogger(__name__)
-_TOKEN_LIFETIME = 900
-_MFA_FRESHNESS = 300
-
-
-@dataclass(frozen=True)
-class VerifiedIdentity:
-    subject: str
-    enrollee: bool
-    mfa_at: float
-    expires_at: float
-    asset: str
-    scope: Scope
+ENROLL_CODE_SECONDS = 86_400.0
+OFFER_SECONDS = 86_400.0
 
 
-class AuthenticationAuthority(Protocol):
-    """Separate authentication service contract; physical location is unspecified."""
+class Denied(Exception):
+    """Raised when an ownership operation is refused; ``reason`` is a code."""
 
-    def verify(self, credential: str, asset: str, scope: Scope) -> VerifiedIdentity:
-        """Verify identity/MFA, or raise OwnershipError if invalid or unavailable."""
-        ...
-
-    def is_enrollee(self, subject: str) -> bool:
-        """Consult the trusted enrollee registry; unavailable means error."""
-        ...
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
 
 
-# Retain the former name for callers integrating the prototype.
-MFAAdapter = AuthenticationAuthority
+def _hash(code: str) -> str:
+    return hashlib.sha256(code.encode()).hexdigest()
 
 
-@dataclass(frozen=True)
-class Offer:
-    buyer: str
-    version: int
+def _actor(conn: sqlite3.Connection, subject: Subject) -> str:
+    if subject.kind == "gateway":
+        return f"gateway:{subject.gateway_asset}"
+    if subject.user_id is None:
+        return "anonymous"
+    row = conn.execute("SELECT username FROM users WHERE id=?", (subject.user_id,)).fetchone()
+    return str(row[0]) if row else f"user:{subject.user_id}"
 
 
-@dataclass(frozen=True)
-class OwnershipSnapshot:
-    owner: str | None
-    version: int
-    token_valid: bool
-    grants: tuple[str, ...]
-    pending: Offer | None
-    sessions: tuple[str, ...]
+def _audit(
+    conn: sqlite3.Connection,
+    subject: Subject,
+    action: Action,
+    asset_id: str | None,
+    allowed: bool,
+    reason: str,
+    now: float,
+) -> None:
+    conn.execute(
+        "INSERT INTO audit(ts, actor, action, asset_id, outcome, reason) VALUES (?,?,?,?,?,?)",
+        (
+            now,
+            _actor(conn, subject),
+            action.value,
+            asset_id,
+            "allow" if allowed else "deny",
+            reason,
+        ),
+    )
+    conn.commit()
 
 
-@dataclass(frozen=True)
-class _Session:
-    digest: str
-    subject: str
-    scope: str
-    version: int
-    expires_at: float
+def record_audit(
+    conn: sqlite3.Connection,
+    subject: Subject,
+    action: Action,
+    asset_id: str | None,
+    allowed: bool,
+    reason: str,
+    now: float,
+) -> None:
+    """Public audit hook for other services (ingest, API)."""
+    _audit(conn, subject, action, asset_id, allowed, reason, now)
 
 
-@dataclass
-class _State:
-    initial_owner: str
-    token_digest: str
-    token_expires_at: float
-    token_valid: bool
-    owner: str | None = None
-    version: int = 0
-    grants: tuple[str, ...] = ()
-    pending: Offer | None = None
-    sessions: tuple[_Session, ...] = ()
+def _refuse(
+    conn: sqlite3.Connection,
+    subject: Subject,
+    action: Action,
+    asset_id: str | None,
+    reason: str,
+    now: float,
+) -> Denied:
+    conn.rollback()
+    _audit(conn, subject, action, asset_id, False, reason, now)
+    return Denied(reason)
 
-    def snapshot(self) -> OwnershipSnapshot:
-        return OwnershipSnapshot(
-            self.owner, self.version, self.token_valid, self.grants,
-            self.pending, tuple(s.scope for s in self.sessions),
+
+def _asset(conn: sqlite3.Connection, asset_id: str) -> AssetState | None:
+    row = conn.execute("SELECT id, owner_id, epoch FROM assets WHERE id=?", (asset_id,)).fetchone()
+    return None if row is None else AssetState(str(row[0]), row[1], int(row[2]))
+
+
+def _grants_for(conn: sqlite3.Connection, asset_id: str, user_id: int | None) -> list[GrantView]:
+    if user_id is None:
+        return []
+    rows = conn.execute(
+        "SELECT grantee_id, signals, modes, not_before, not_after, epoch FROM grants "
+        "WHERE asset_id=? AND grantee_id=?",
+        (asset_id, user_id),
+    ).fetchall()
+    return [
+        GrantView(
+            asset_id,
+            int(r[0]),
+            frozenset(json.loads(r[1])),
+            frozenset(Mode(m) for m in json.loads(r[2])),
+            float(r[3]),
+            float(r[4]),
+            int(r[5]),
         )
+        for r in rows
+    ]
 
 
-@dataclass(frozen=True)
-class _AuthenticationResult:
-    identity: VerifiedIdentity
-    successor_eligible: bool | None = None
+def _user_id(conn: sqlite3.Connection, username: str) -> int | None:
+    row = conn.execute(
+        "SELECT id FROM users WHERE username=? AND kind='person'", (username,)
+    ).fetchone()
+    return None if row is None else int(row[0])
 
 
-def _digest(secret: str) -> str:
-    return hashlib.sha256(secret.encode("utf-8")).hexdigest()
+def _check(
+    conn: sqlite3.Connection,
+    subject: Subject,
+    action: Action,
+    asset: AssetState | None,
+    now: float,
+    offer: OfferView | None = None,
+) -> Decision:
+    grants = _grants_for(conn, asset.id, subject.user_id) if asset else []
+    return decide(subject, action, asset, grants, now, offer=offer)
 
 
-def _text(value: object) -> str:
-    if not isinstance(value, str) or not value:
-        raise OwnershipError("state_integrity")
-    return value
+def load_decision_inputs(
+    conn: sqlite3.Connection, asset_id: str, subject: Subject
+) -> tuple[AssetState | None, list[GrantView]]:
+    """Current asset state and the subject's own grants for that asset."""
+    asset = _asset(conn, asset_id)
+    return asset, (_grants_for(conn, asset_id, subject.user_id) if asset else [])
 
 
-def _integer(value: object) -> int:
-    if type(value) is not int or value < 0:
-        raise OwnershipError("state_integrity")
-    return value
+def epoch_at(conn: sqlite3.Connection, asset_id: str, ts: float) -> int | None:
+    """Ownership epoch in force at time ``ts`` (None before enrollment)."""
+    row = conn.execute(
+        "SELECT max(epoch) FROM epochs WHERE asset_id=? AND started_at<=?", (asset_id, ts)
+    ).fetchone()
+    return None if row is None or row[0] is None else int(row[0])
 
 
-def _number(value: object) -> float:
-    if not isinstance(value, (float, int)) or isinstance(value, bool) or not math.isfinite(value):
-        raise OwnershipError("state_integrity")
-    return float(value)
+def register_asset(conn: sqlite3.Connection, admin: Subject, asset_id: str, now: float) -> str:
+    """Admin registers an asset (or re-issues a code for an unowned one).
+
+    Returns a one-time enrollment code; only its hash is stored. An admin can
+    never touch an asset that already has an owner (Kia lesson).
+    """
+    existing = _asset(conn, asset_id)
+    d = decide(admin, Action.ADMIN, existing, [], now)
+    if not d.allow:
+        raise _refuse(conn, admin, Action.ADMIN, asset_id, d.reason, now)
+    code = secrets.token_urlsafe(16)  # 128 bits
+    conn.execute(
+        "INSERT INTO assets(id, owner_id, epoch, enroll_code_hash, enroll_expires) "
+        "VALUES (?, NULL, 0, ?, ?) ON CONFLICT(id) DO UPDATE SET "
+        "enroll_code_hash=excluded.enroll_code_hash, enroll_expires=excluded.enroll_expires",
+        (asset_id, _hash(code), now + ENROLL_CODE_SECONDS),
+    )
+    _audit(conn, admin, Action.ADMIN, asset_id, True, "registered", now)
+    return code
 
 
-def _object(value: object) -> dict[str, object]:
-    if not isinstance(value, dict) or any(not isinstance(k, str) for k in value):
-        raise OwnershipError("state_integrity")
-    return {str(k): v for k, v in value.items()}
+def enroll(
+    conn: sqlite3.Connection, subject: Subject, asset_id: str, code: str, now: float
+) -> None:
+    asset = _asset(conn, asset_id)
+    d = _check(conn, subject, Action.ENROLL, asset, now)
+    if not d.allow:
+        raise _refuse(conn, subject, Action.ENROLL, asset_id, d.reason, now)
+    row = conn.execute(
+        "SELECT enroll_code_hash, enroll_expires FROM assets WHERE id=?", (asset_id,)
+    ).fetchone()
+    if (
+        row is None
+        or row[0] is None
+        or row[1] is None
+        or now > float(row[1])
+        or not hmac.compare_digest(str(row[0]), _hash(code))
+    ):
+        raise _refuse(conn, subject, Action.ENROLL, asset_id, "bad_code", now)
+    cur = conn.execute(
+        "UPDATE assets SET owner_id=?, epoch=1, enroll_code_hash=NULL, enroll_expires=NULL "
+        "WHERE id=? AND owner_id IS NULL",
+        (subject.user_id, asset_id),
+    )
+    if cur.rowcount != 1:
+        raise _refuse(conn, subject, Action.ENROLL, asset_id, "already_enrolled", now)
+    conn.execute("INSERT INTO epochs(asset_id, epoch, started_at) VALUES (?,1,?)", (asset_id, now))
+    _audit(conn, subject, Action.ENROLL, asset_id, True, "ok", now)
 
 
-def _array(value: object) -> list[object]:
-    if not isinstance(value, list):
-        raise OwnershipError("state_integrity")
-    return list(value)
 
+@contextlib.contextmanager
+def _immediate(conn: sqlite3.Connection) -> Iterator[None]:
+    """Decide and write under one write lock (BEGIN IMMEDIATE).
 
-def _decode(payload: bytes) -> _State:
+    Without it, a concurrent accept can change the owner between this
+    function's check and its write (cancel/offer/grant racing accept).
+    A Denied raised inside has already committed its audit row.
+    """
+    conn.commit()
+    conn.execute("BEGIN IMMEDIATE")
     try:
-        data = _object(json.loads(payload))
-        if set(data) != set(_State.__dataclass_fields__):
-            raise OwnershipError("state_integrity")
-        pending = None
-        if data["pending"] is not None:
-            offer = _object(data["pending"])
-            pending = Offer(_text(offer["buyer"]), _integer(offer["version"]))
-        sessions = []
-        for item in _array(data["sessions"]):
-            session = _object(item)
-            sessions.append(_Session(
-                _text(session["digest"]), _text(session["subject"]),
-                _text(session["scope"]), _integer(session["version"]),
-                _number(session["expires_at"]),
-            ))
-        if type(data["token_valid"]) is not bool:
-            raise OwnershipError("state_integrity")
-        state = _State(
-            initial_owner=_text(data["initial_owner"]),
-            token_digest=_text(data["token_digest"]),
-            token_expires_at=_number(data["token_expires_at"]),
-            token_valid=data["token_valid"],
-            owner=None if data["owner"] is None else _text(data["owner"]),
-            version=_integer(data["version"]),
-            grants=tuple(_text(g) for g in _array(data["grants"])),
-            pending=pending, sessions=tuple(sessions),
-        )
-        if (
-            (state.owner is None) != (state.version == 0)
-            or state.token_valid != (state.version == 0)
-            or (state.version == 0 and state.grants)
-            or (pending is not None and (
-                pending.version != state.version or pending.buyer == state.owner
-                or state.owner is None
-            ))
-            or any(s.scope not in {"enroll", "offer", "accept"}
-                   or s.version != state.version for s in sessions)
-        ):
-            raise OwnershipError("state_integrity")
-        return state
-    except (ValueError, KeyError, UnicodeDecodeError) as error:
-        raise OwnershipError("state_integrity") from error
+        yield
+        conn.commit()
+    except Denied:
+        conn.commit()
+        raise
+    except BaseException:
+        conn.rollback()
+        raise
 
 
-class OwnershipService:
-    """Device-side ownership state machine with an injected authentication authority."""
-
-    def __init__(self, store: OwnershipStore,
-                 authentication_authority: AuthenticationAuthority | None,
-                 clock: Callable[[], float] = time.time) -> None:
-        self._store = store
-        self._authentication_authority = authentication_authority
-        self._clock = clock
-
-    def _check_device(self, asset: str) -> None:
-        """Unbound primitive; device composition overrides this guard."""
-
-    @contextmanager
-    def _audit(self, asset: str, action: str) -> Iterator[None]:
-        correlation = secrets.token_hex(8)
-        reference = _digest(asset)[:16]
-        try:
-            if not asset:
-                raise OwnershipError("invalid_asset")
-            self._check_device(asset)
-            yield
-        except OwnershipError as error:
-            _LOGGER.warning("ownership action=%s asset=%s correlation=%s outcome=%s",
-                            action, reference, correlation, error.code)
-            raise
-        else:
-            _LOGGER.info("ownership action=%s asset=%s correlation=%s outcome=success",
-                         action, reference, correlation)
-
-    @contextmanager
-    def _state(
-        self, asset: str, action: str, mutate: bool = False,
-        preflight: Callable[[], _AuthenticationResult] | None = None,
-    ) -> Iterator[tuple[_State, _AuthenticationResult | None]]:
-        with self._audit(asset, action):
-            # Authentication/registry calls may cross a service boundary;
-            # perform them before taking the device database write lock.
-            authentication = preflight() if preflight is not None else None
-            with self._store.transaction(
-                asset, before_commit=lambda: self._check_device(asset)
-            ) as transaction:
-                payload = transaction.read()
-                if payload is None:
-                    raise OwnershipError("asset_unknown")
-                state = _decode(payload)
-                yield state, authentication
-                self._check_device(asset)
-                if mutate:
-                    transaction.write(json.dumps(asdict(state), allow_nan=False).encode("utf-8"))
-
-    def provision(self, asset: str, initial_owner: str) -> str:
-        """Approved provisioning only; never expose as an owner override."""
-        with self._audit(asset, "provision"):
-            if not initial_owner:
-                raise OwnershipError("invalid_subject")
-            with self._store.transaction(
-                asset, before_commit=lambda: self._check_device(asset)
-            ) as transaction:
-                if transaction.read() is not None:
-                    raise OwnershipError("asset_exists")
-                token = secrets.token_urlsafe(32)
-                state = _State(initial_owner, _digest(token),
-                               self._clock() + _TOKEN_LIFETIME, True)
-                self._check_device(asset)
-                transaction.write(json.dumps(asdict(state), allow_nan=False).encode("utf-8"))
-        return token
-
-    def _identity(self, credential: str, asset: str, scope: Scope) -> VerifiedIdentity:
-        if self._authentication_authority is None:
-            raise OwnershipError("authentication_unavailable")
-        identity = self._authentication_authority.verify(credential, asset, scope)
-        self._validate_identity(identity, asset, scope)
-        return identity
-
-    def _validate_identity(self, identity: VerifiedIdentity,
-                           asset: str, scope: Scope) -> None:
-        if not isinstance(identity, VerifiedIdentity):
-            raise OwnershipError("authentication_invalid")
-        now = self._clock()
-        if (
-            not identity.subject or identity.enrollee is not True
-            or identity.asset != asset or identity.scope != scope
-            or not math.isfinite(identity.mfa_at) or not math.isfinite(identity.expires_at)
-            or not 0 <= now - identity.mfa_at < _MFA_FRESHNESS
-            or identity.expires_at <= now
-        ):
-            raise OwnershipError("authentication_invalid")
-
-    def _preflight(self, credential: str, asset: str, scope: Scope,
-                   *, successor: str | None = None) -> _AuthenticationResult:
-        identity = self._identity(credential, asset, scope)
-        eligible = None
-        if successor is not None:
-            if self._authentication_authority is None:
-                raise OwnershipError("authentication_unavailable")
-            eligible = bool(successor) and self._authentication_authority.is_enrollee(successor)
-        return _AuthenticationResult(identity, eligible)
-
-    def _allowed(self, state: _State, subject: str, scope: Scope,
-                 token: str | None = None) -> None:
-        if scope == "enroll":
-            if state.owner is not None or subject != state.initial_owner:
-                raise OwnershipError("enrollment_not_allowed")
-            if (
-                not state.token_valid or self._clock() >= state.token_expires_at
-                or not token or not hmac.compare_digest(_digest(token), state.token_digest)
-            ):
-                raise OwnershipError("enrollment_token_invalid")
-        elif scope == "offer":
-            if state.owner != subject:
-                raise OwnershipError("not_current_owner")
-            if state.pending is not None:
-                raise OwnershipError("offer_pending")
-        elif scope == "accept":
-            if state.pending is None or state.pending.buyer != subject:
-                raise OwnershipError("not_named_successor")
-            if state.pending.version != state.version:
-                raise OwnershipError("stale_offer")
-        else:
-            raise OwnershipError("invalid_scope")
-
-    def create_session(self, asset: str, scope: Scope, credential: str,
-                       *, token: str | None = None) -> str:
-        action = "create_" + scope if scope in {"enroll", "offer", "accept"} else "create_invalid"
-        with self._state(
-            asset, action, True,
-            preflight=lambda: self._preflight(credential, asset, scope),
-        ) as (state, authentication):
-            if authentication is None:
-                raise OwnershipError("authentication_unavailable")
-            identity = authentication.identity
-            self._validate_identity(identity, asset, scope)
-            self._allowed(state, identity.subject, scope, token)
-            bearer = secrets.token_urlsafe(32)
-            now = self._clock()
-            state.sessions = tuple(s for s in state.sessions if s.expires_at > now)
-            state.sessions += (_Session(
-                _digest(bearer), identity.subject, scope, state.version,
-                min(identity.expires_at, identity.mfa_at + _MFA_FRESHNESS),
-            ),)
-        return bearer
-
-    def _consume(self, state: _State, asset: str, bearer: str,
-                 identity: VerifiedIdentity,
-                 scope: Scope, token: str | None = None) -> None:
-        self._validate_identity(identity, asset, scope)
-        session = next((s for s in state.sessions
-                        if hmac.compare_digest(s.digest, _digest(bearer))), None)
-        if session is None:
-            raise OwnershipError("session_unknown")
-        if session.expires_at <= self._clock():
-            raise OwnershipError("session_expired")
-        if (session.subject != identity.subject or session.scope != scope
-                or session.version != state.version):
-            raise OwnershipError("session_scope_invalid")
-        self._allowed(state, identity.subject, scope, token)
-        state.sessions = tuple(s for s in state.sessions if s != session)
-
-    def enroll(self, asset: str, session: str, credential: str, token: str,
-               *, initial_grants: tuple[str, ...] = ()) -> None:
-        with self._state(
-            asset, "enroll", True,
-            preflight=lambda: self._preflight(credential, asset, "enroll"),
-        ) as (state, authentication):
-            if authentication is None:
-                raise OwnershipError("authentication_unavailable")
-            if any(not isinstance(g, str) or not g for g in initial_grants):
-                raise OwnershipError("invalid_grants")
-            if len(set(initial_grants)) != len(initial_grants):
-                raise OwnershipError("invalid_grants")
-            self._consume(state, asset, session, authentication.identity, "enroll", token)
-            state.owner = state.initial_owner
-            state.token_valid = False
-            state.version = 1
-            state.grants = initial_grants
-            state.sessions = ()
-
-    def offer(self, asset: str, session: str, credential: str, buyer: str) -> Offer:
-        with self._state(
-            asset, "offer", True,
-            preflight=lambda: self._preflight(
-                credential, asset, "offer", successor=buyer
+def create_grant(
+    conn: sqlite3.Connection,
+    owner: Subject,
+    asset_id: str,
+    grantee_username: str,
+    signals: Collection[str],
+    modes: Collection[Mode],
+    not_after: float,
+    now: float,
+) -> int:
+    """Owner grants a scoped, time-boxed read. Signal names are validated by the caller."""
+    with _immediate(conn):
+        asset = _asset(conn, asset_id)
+        d = _check(conn, owner, Action.GRANT, asset, now)
+        if not d.allow or asset is None:
+            raise _refuse(conn, owner, Action.GRANT, asset_id, d.reason, now)
+        grantee = _user_id(conn, grantee_username)
+        bad = grantee is None or grantee == owner.user_id
+        if bad or not signals or not modes or not_after <= now:
+            raise _refuse(conn, owner, Action.GRANT, asset_id, "bad_request", now)
+        cur = conn.execute(
+            "INSERT INTO grants(asset_id, grantee_id, signals, modes, not_before, not_after, "
+            "epoch, created_by) VALUES (?,?,?,?,?,?,?,?)",
+            (
+                asset_id,
+                grantee,
+                json.dumps(sorted(signals)),
+                json.dumps(sorted(m.value for m in modes)),
+                now,
+                not_after,
+                asset.epoch,
+                owner.user_id,
             ),
-        ) as (state, authentication):
-            if authentication is None:
-                raise OwnershipError("authentication_unavailable")
-            self._consume(state, asset, session, authentication.identity, "offer")
-            if (not buyer or buyer == state.owner
-                    or authentication.successor_eligible is not True):
-                raise OwnershipError("successor_ineligible")
-            pending = Offer(buyer, state.version)
-            state.pending = pending
-        return pending
-
-    def accept(self, asset: str, session: str, credential: str) -> None:
-        with self._state(
-            asset, "accept", True,
-            preflight=lambda: self._preflight(credential, asset, "accept"),
-        ) as (state, authentication):
-            if authentication is None:
-                raise OwnershipError("authentication_unavailable")
-            self._consume(state, asset, session, authentication.identity, "accept")
-            if state.pending is None:
-                raise OwnershipError("not_named_successor")
-            state.owner = state.pending.buyer
-            state.version += 1
-            state.pending = None
-            state.grants = ()
-            state.sessions = ()
-
-    def snapshot(self, asset: str) -> OwnershipSnapshot:
-        with self._state(asset, "snapshot") as (state, _):
-            result = state.snapshot()
-        return result
+        )
+        _audit(conn, owner, Action.GRANT, asset_id, True, "ok", now)
+        return int(cur.lastrowid or 0)
 
 
-    def require_version(self, asset: str, version: int) -> OwnershipSnapshot:
-        """Freshness check only, NOT a read permission or historical-data grant."""
-        with self._state(asset, "require_version") as (state, _):
-            if type(version) is not int or state.owner is None or state.version != version:
-                raise OwnershipError("stale_authority")
-            result = state.snapshot()
-        return result
-
-    def check_access(self, asset: str, version: int,
-                     decision: Callable[[OwnershipSnapshot], bool]) -> OwnershipSnapshot:
-        """Run a trusted local WBS 1.4 decision against transaction-current state."""
-        with self._state(asset, "check_access") as (state, _):
-            if type(version) is not int or state.owner is None or state.version != version:
-                raise OwnershipError("stale_authority")
-            result = state.snapshot()
-            if decision(result) is not True:
-                raise OwnershipError("access_denied")
-        return result
+def revoke_grant(conn: sqlite3.Connection, owner: Subject, grant_id: int, now: float) -> None:
+    with _immediate(conn):
+        row = conn.execute("SELECT asset_id FROM grants WHERE id=?", (grant_id,)).fetchone()
+        asset = _asset(conn, str(row[0])) if row else None
+        d = _check(conn, owner, Action.REVOKE, asset, now)
+        if not d.allow or asset is None:
+            raise _refuse(conn, owner, Action.REVOKE, asset.id if asset else None, d.reason, now)
+        conn.execute("DELETE FROM grants WHERE id=?", (grant_id,))
+        _audit(conn, owner, Action.REVOKE, asset.id, True, "ok", now)
 
 
-class DeviceOwnershipService(OwnershipService):
-    """Device-local authority, bound to one asset and its durable local records."""
+def offer_transfer(
+    conn: sqlite3.Connection, owner: Subject, asset_id: str, buyer_username: str, now: float
+) -> int:
+    with _immediate(conn):
+        asset = _asset(conn, asset_id)
+        d = _check(conn, owner, Action.OFFER, asset, now)
+        if not d.allow or asset is None:
+            raise _refuse(conn, owner, Action.OFFER, asset_id, d.reason, now)
+        buyer = _user_id(conn, buyer_username)
+        if buyer is None or buyer == owner.user_id:
+            raise _refuse(conn, owner, Action.OFFER, asset_id, "bad_request", now)
+        conn.execute(
+            "UPDATE transfers SET status='expired' "
+            "WHERE asset_id=? AND status='pending' AND expires<?",
+            (asset_id, now),
+        )
+        try:
+            cur = conn.execute(
+                "INSERT INTO transfers(asset_id, from_id, to_id, epoch, status, expires) "
+                "VALUES (?,?,?,?, 'pending', ?)",
+                (asset_id, owner.user_id, buyer, asset.epoch, now + OFFER_SECONDS),
+            )
+        except sqlite3.IntegrityError:
+            raise _refuse(conn, owner, Action.OFFER, asset_id, "conflict", now) from None
+        except Exception as exc:  # sqlcipher3 raises its own IntegrityError class
+            if type(exc).__name__ != "IntegrityError":
+                raise
+            raise _refuse(conn, owner, Action.OFFER, asset_id, "conflict", now) from None
+        _audit(conn, owner, Action.OFFER, asset_id, True, "ok", now)
+        return int(cur.lastrowid or 0)
 
-    def __init__(
-        self, device_asset: str, state_file: Path, key_file: Path,
-        authentication_authority: AuthenticationAuthority | None, *,
-        available: Callable[[], bool],
-        initialize: bool = False, clock: Callable[[], float] = time.time,
-    ) -> None:
-        self.device_asset = device_asset
-        self._available = available
-        # Base audit needs no store, so startup failures use the same safe log.
-        with self._audit(device_asset, "device_open"):
-            store = OwnershipStore(state_file, key_file, initialize=initialize)
-            store.bind_device(device_asset, initialize=initialize)
-        super().__init__(store, authentication_authority, clock)
 
-    def _check_device(self, asset: str) -> None:
-        if asset != self.device_asset:
-            raise OwnershipError("wrong_device")
-        if self._available() is not True:
-            raise OwnershipError("device_unavailable")
+def _transfer(conn: sqlite3.Connection, transfer_id: int) -> tuple[Any, ...] | None:
+    row = conn.execute(
+        "SELECT asset_id, from_id, to_id, epoch, status, expires FROM transfers WHERE id=?",
+        (transfer_id,),
+    ).fetchone()
+    return None if row is None else tuple(row)
+
+
+def cancel_transfer(conn: sqlite3.Connection, owner: Subject, transfer_id: int, now: float) -> None:
+    with _immediate(conn):
+        t = _transfer(conn, transfer_id)
+        asset = _asset(conn, str(t[0])) if t else None
+        d = _check(conn, owner, Action.CANCEL, asset, now)
+        if not d.allow or asset is None or t is None:
+            raise _refuse(conn, owner, Action.CANCEL, asset.id if asset else None, d.reason, now)
+        if t[4] != "pending":
+            raise _refuse(conn, owner, Action.CANCEL, asset.id, "conflict", now)
+        cur = conn.execute(
+            "UPDATE transfers SET status='cancelled' WHERE id=? AND status='pending'",
+            (transfer_id,),
+        )
+        if cur.rowcount != 1:
+            raise _refuse(conn, owner, Action.CANCEL, asset.id, "conflict", now)
+        _audit(conn, owner, Action.CANCEL, asset.id, True, "ok", now)
+
+
+def _clear_grants(conn: sqlite3.Connection, asset_id: str) -> None:
+    conn.execute("DELETE FROM grants WHERE asset_id=?", (asset_id,))
+
+
+def accept_transfer(conn: sqlite3.Connection, buyer: Subject, transfer_id: int, now: float) -> None:
+    """Named buyer accepts: owner, epoch, grants and offer change in one transaction."""
+    conn.commit()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        t = _transfer(conn, transfer_id)
+        asset = _asset(conn, str(t[0])) if t else None
+        if t is None or asset is None:
+            raise _refuse(conn, buyer, Action.ACCEPT, None, "not_named_buyer", now)
+        stored = OfferView(str(t[0]), int(t[1]), int(t[2]), int(t[3]), float(t[5]), str(t[4]))
+        d = _check(conn, buyer, Action.ACCEPT, asset, now, offer=stored)
+        if not d.allow:
+            raise _refuse(conn, buyer, Action.ACCEPT, asset.id, d.reason, now)
+        new_epoch = asset.epoch + 1
+        conn.execute(
+            "UPDATE assets SET owner_id=?, epoch=? WHERE id=?", (buyer.user_id, new_epoch, asset.id)
+        )
+        conn.execute(
+            "INSERT INTO epochs(asset_id, epoch, started_at) VALUES (?,?,?)",
+            (asset.id, new_epoch, now),
+        )
+        _clear_grants(conn, asset.id)
+        conn.execute("UPDATE transfers SET status='accepted' WHERE id=?", (transfer_id,))
+        # The audit row is part of the same transaction (_audit commits it all).
+        _audit(conn, buyer, Action.ACCEPT, asset.id, True, "ok", now)
+    except Denied:
+        raise
+    except BaseException:
+        conn.rollback()
+        raise
+
+
+AUDIT_VIEW_LIMIT = 1000
+
+
+def audit_for(
+    conn: sqlite3.Connection,
+    owner: Subject,
+    asset_id: str,
+    now: float,
+    limit: int = AUDIT_VIEW_LIMIT,
+) -> list[dict[str, Any]]:
+    """The newest ``limit`` audit events of the current ownership epoch, oldest first.
+
+    Events from before the current epoch began (a previous owner's history,
+    their grantees and readers) are not shown to the new owner.
+    """
+    asset = _asset(conn, asset_id)
+    d = _check(conn, owner, Action.READ_AUDIT, asset, now)
+    if not d.allow or asset is None:
+        raise _refuse(conn, owner, Action.READ_AUDIT, asset_id, d.reason, now)
+    _audit(conn, owner, Action.READ_AUDIT, asset_id, True, "ok", now)
+    rows = conn.execute(
+        "SELECT ts, actor, action, outcome, reason FROM audit "
+        "WHERE asset_id=? AND ts >= COALESCE("
+        "  (SELECT started_at FROM epochs WHERE asset_id=? AND epoch=?), 0) "
+        "ORDER BY id DESC LIMIT ?",
+        (asset_id, asset_id, asset.epoch, max(1, int(limit))),
+    ).fetchall()
+    rows.reverse()
+    return [dict(zip(("ts", "actor", "action", "outcome", "reason"), r, strict=True)) for r in rows]
