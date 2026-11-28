@@ -1,0 +1,28 @@
+%%{init: {"theme":"base","themeVariables":{"fontSize":"20px","primaryColor":"#eef6ff","primaryBorderColor":"#23364d","lineColor":"#23364d","actorBkg":"#eef6ff","actorBorder":"#23364d","actorTextColor":"#111827","signalColor":"#23364d","signalTextColor":"#111827","noteBkgColor":"#fff8df","noteTextColor":"#111827","noteBorderColor":"#c8a951"}}}%%
+sequenceDiagram
+    title Successful ownership transfer
+    participant O as Enrolled current owner
+    participant B as Eligible successor
+    participant D as Owned device
+    participant A as Authentication authority
+    participant R as Device-held ownership record
+
+    O->>D: CreateSession(offer, credential)
+    D->>A: Verify owner + fresh MFA
+    A-->>D: Verified identity/scope
+    O->>D: Offer(successor, session)
+    D->>A: Check successor eligibility
+    A-->>D: Eligible
+    D->>R: Persist pending offer
+    R-->>D: Offer recorded, ownership and grants unchanged
+    O-->>B: Offer details delivered out of band
+    B->>D: CreateSession(accept, credential)
+    D->>A: Verify successor + fresh MFA
+    A-->>D: Verified identity/scope
+    B->>D: Accept(session, credential)
+    D->>R: Atomic owner/version update, clearing grants, offer, and sessions
+    R-->>D: Commit
+    D-->>B: Transfer succeeded
+
+    %% Note over A: Separate logical service. Deployment location unspecified.<br/>Verifies identity/MFA, but holds no ownership records.
+    %% Note over D,R: Only the owned device's durable record is authoritative.
