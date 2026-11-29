@@ -167,7 +167,14 @@ traffic:
 - Historical access periods are represented as grant-scope values. Data
   disclosure and copy retention are outside these state machines.
 
-## TelemetryPolicy.tla — the attacker model (current, supersedes the two above)
+## TelemetryPolicy.tla — the attacker model for the server-side record
+
+`TelemetryPolicy.tla` models the **server-side** ownership record that the
+deployed API uses (`secure_telemetry/ownership.py`, `pdp.py`). The
+`OwnershipTransfer*` models above describe the **device-held** record of the
+design study (`secure_telemetry/device_ownership.py`), which is not deployed.
+The two are not yet linked: nothing maps the device `version` to the server
+`epoch`.
 
 `TelemetryPolicy.tla` mirrors `secure_telemetry/pdp.py` and `ownership.py` with
 two assets and three users, one of them a dealer. The attacker is any user
@@ -226,7 +233,7 @@ negated goals should fail, demonstrating a reachable scenario—not a safety bug
 
 ## Implementation gap
 
-[Python ownership code](../secure_telemetry/ownership.py) and
+[device-side Python ownership code](../secure_telemetry/device_ownership.py) and
 [sequence diagrams](../documents/ownership-transfer.md) still describe the
 earlier enrollment/token flow and non-expiring offers. Always-owned creation,
 offer expiration/replacement IDs, asynchronous transport, and durable retry

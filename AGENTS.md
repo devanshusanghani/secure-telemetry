@@ -55,6 +55,7 @@ secure_telemetry/
   pdp.py          decide()
   auth.py         argon2, TOTP, sessions
   ownership.py    enroll/grant/revoke/offer/cancel/accept + audit
+  device_ownership.py  ownership_storage.py   device-held ownership design study (WBS 1.6) — tested, NOT deployed; ownership.py is the authority
   ingest_server.py  hardened stdlib mTLS server   [replaces server.py]
   api.py  api_main.py   FastAPI app + uvicorn TLS runner
   cli.py          provisioning + demo client
@@ -64,7 +65,7 @@ tests/ conftest.py (PKI + db fixtures) unit/ integration/ regression/ acceptance
 models/ TelemetryPolicy.tla/.cfg  results.md  (existing models kept)
 deploy/ pki/  systemd/  deploy.sh  smoke.sh  restricted-ssh.md
 tools/ check.sh  trim_fixture.py  pcap_to_sequence.py  render_sysml.sh
-docs/ ai/ requirements/ architecture/ security/ interfaces/ vv/ sysml/
+docs/ how-to-guide.md  ai/ requirements/ architecture/ security/ interfaces/ vv/ sysml/
 evidence/ (generated, redacted)
 ```
 
