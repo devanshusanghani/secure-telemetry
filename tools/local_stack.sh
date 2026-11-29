@@ -33,11 +33,22 @@ say() { printf '\n==> %s\n' "$*"; }
 
 cli() { (cd "$ROOT" && "$PY" -m secure_telemetry cli --db "$DB" --db-key "$SRV/k_db.bin" "$@"); }
 
+db_has() {  # db_has <sql> [arg]: true if the query returns a row in the local database
+  (cd "$ROOT" && "$PY" - "$DB" "$SRV/k_db.bin" "$@" <<'PY'
+import sys
+from pathlib import Path
+from secure_telemetry import db
+conn = db.connect(Path(sys.argv[1]), Path(sys.argv[2]))
+sys.exit(0 if conn.execute(sys.argv[3], tuple(sys.argv[4:])).fetchone() else 1)
+PY
+  )
+}
+
 running() {  # the pid is alive AND is one of our services (a pid can be reused after a reboot)
   local pid
   [ -f "$RUN/$1.pid" ] || return 1
   pid="$(cat "$RUN/$1.pid")"
-  kill -0 "$pid" 2>/dev/null && tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null | grep -q 'secure_telemetry'
+  kill -0 "$pid" 2>/dev/null && grep -qas 'secure_telemetry' "/proc/$pid/cmdline"
 }
 
 port_busy() {
@@ -142,19 +153,32 @@ setup() {
   { [ -f "$DIR/.pki-complete" ] && running ingest; } || die "run 'bash tools/local_stack.sh up' first"
   cat <<EOF
 
-This runs the same CLI commands as Part 4 of the guide, against the local database.
+This runs the same CLI commands as Part B2 of the guide, against the local database.
 Every command after the first asks for the admin password and a TOTP code.
 A code works once: wait for the next 30-second code between commands.
+If a command is refused, run setup again: it skips the steps already done.
 EOF
-  say "1/3 Create the admin (scan the printed otpauth:// link into your authenticator app)"
-  cli bootstrap-admin --username admin
+  say "1/3 Admin (scan the printed otpauth:// link into your authenticator app)"
+  if db_has "SELECT 1 FROM users WHERE kind='admin'"; then
+    echo "admin exists; skipped"
+  else
+    cli bootstrap-admin --username admin
+  fi
   say "2/3 Register $ASSET (write down the enrollment code it prints)"
-  cli --admin admin register-asset --asset "$ASSET" \
-    --gateway-cert "$GW/gw-$ASSET.pem" --policy "$SRV/access-policy.json"
-  stop ingest; up --replay "$(cat "$RUN/replay.path")" --speed "$(cat "$RUN/replay.speed")" >/dev/null
-  echo "ingest restarted to load the new access policy"
+  if grep -q "\"$ASSET\"" "$SRV/access-policy.json"; then
+    echo "$ASSET is registered; skipped"
+  else
+    cli --admin admin register-asset --asset "$ASSET" \
+      --gateway-cert "$GW/gw-$ASSET.pem" --policy "$SRV/access-policy.json"
+    stop ingest; up --replay "$(cat "$RUN/replay.path")" --speed "$(cat "$RUN/replay.speed")" >/dev/null
+    echo "ingest restarted to load the new access policy"
+  fi
   say "3/3 Demo accounts (simulated identities; add each otpauth:// link to the app)"
   for u in owner:individual service:service maker:manufacturer dealer:dealer buyer:individual; do
+    if db_has "SELECT 1 FROM users WHERE username=?" "${u%%:*}"; then
+      echo "-- ${u%%:*} exists; skipped"
+      continue
+    fi
     echo "-- ${u%%:*} (${u#*:}); wait for a fresh admin code"
     cli --admin admin create-user --username "${u%%:*}" --org "${u#*:}"
   done
