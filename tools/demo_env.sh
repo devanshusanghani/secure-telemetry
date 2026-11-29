@@ -32,7 +32,11 @@ _acct() {  # _acct password|code USER | enrollment-code  (local mode only)
   "$_demo_py" "$_demo_repo/tools/local_accounts.py" --db "$ST_LOCAL/telemetry.db" \
     --db-key "$ST_LOCAL/server/k_db.bin" --out "$ST_LOCAL/credentials" "$@"
 }
-q() { local v=${1//\\/\\\\}; printf '%s' "${v//\"/\\\"}"; }   # escape for a curl config string
+q() {  # escape for a curl config string: backslash, quote, and line breaks (curl turns \n back)
+  local v=${1//\\/\\\\}
+  v=${v//\"/\\\"}; v=${v//$'\n'/\\n}; v=${v//$'\r'/\\r}; v=${v//$'\t'/\\t}
+  printf '%s' "$v"
+}
 js() {  # js VALUE: VALUE as a JSON string; read on stdin, so a secret never reaches argv
   printf '%s' "$1" | python3 -c 'import json,sys; sys.stdout.write(json.dumps(sys.stdin.read()))'
 }
@@ -72,7 +76,7 @@ enrollment_code() {  # the A-S01 enrollment code printed by register-asset
   local v; read -rsp "A-S01 enrollment code: " v; echo >&2; printf '%s' "$v"
 }
 offer() {  # offer TOKEN BUYER: offer A-S01 to BUYER; shows the reply, prints the transfer id
-  local r; r=$(call "$1" POST /assets/A-S01/transfers "{\"buyer\":\"$2\"}")
+  local r; r=$(call "$1" POST /assets/A-S01/transfers "{\"buyer\":$(js "$2")}")
   echo "$r" >&2
   printf '%s' "${r%%  \[HTTP*}" | j transfer_id
 }
