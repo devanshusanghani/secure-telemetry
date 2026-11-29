@@ -12,7 +12,8 @@ are unchanged.
 
 ## Message sequences
 
-- [Successful transfer](ownership-happy.svg) ([Graphviz source](ownership-happy.dot)).
+- [Successful transfer](#successful-transfer) (Mermaid sequence diagram;
+  standalone [presentation source](ownership-happy.mmd)).
 - [Failure scenarios](ownership-failures.svg) ([Graphviz source](ownership-failures.dot)).
 
 Read top to bottom: solid arrows are calls; dashed arrows are returns or
@@ -29,6 +30,35 @@ deployed network client: the interface is synchronous, its physical location
 is unspecified, and no authentication transport is implemented.
 
 ## Successful transfer
+
+```mermaid
+sequenceDiagram
+    participant O as Enrolled current owner
+    participant B as Eligible successor
+    participant D as Owned device
+    participant A as Authentication authority
+    participant R as Device-held ownership record
+
+    O->>D: CreateSession(offer, credential)
+    D->>A: Verify owner + fresh MFA
+    A-->>D: Verified identity/scope
+    O->>D: Offer(successor, session)
+    D->>A: Check successor eligibility
+    A-->>D: Eligible
+    D->>R: Persist pending offer
+    R-->>D: Offer recorded, ownership and grants unchanged
+    O-->>B: Offer details delivered out of band
+    B->>D: CreateSession(accept, credential)
+    D->>A: Verify successor + fresh MFA
+    A-->>D: Verified identity/scope
+    B->>D: Accept(session, credential)
+    D->>R: Atomic owner/version update, clearing grants, offer, and sessions
+    R-->>D: Commit
+    D-->>B: Transfer succeeded
+
+    Note over A: Separate logical service. Deployment location unspecified.<br/>Verifies identity/MFA, but holds no ownership records.
+    Note over D,R: Only the owned device's durable record is authoritative.
+```
 
 1. The current owner requests a fresh, offer-scoped session and names an
    eligible successor. The device records one pending offer; ownership and
@@ -87,9 +117,11 @@ a deployed remote protocol. See [device-side integration details](../secure_tele
 
 ## Render diagrams
 
-From the repository root (the diagrams use fixed-position Graphviz layout):
+The successful-transfer diagram is Mermaid and renders in compatible Markdown
+viewers. The failure-scenarios diagram uses fixed-position Graphviz layout.
+
+From the repository root, render the failure-scenarios diagram with:
 
 ```powershell
-& 'C:\Program Files\Graphviz\bin\neato.exe' -n2 -Tsvg documents\ownership-happy.dot -o documents\ownership-happy.svg
 & 'C:\Program Files\Graphviz\bin\neato.exe' -n2 -Tsvg documents\ownership-failures.dot -o documents\ownership-failures.svg
 ```

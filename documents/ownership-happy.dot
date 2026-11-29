@@ -1,35 +1,36 @@
 digraph OwnershipHappy {
     graph [layout=neato, splines=line, overlap=true, bgcolor="white",
-           label="Ownership transfer - modeled/prototype interactions, not captured traffic",
-           labelloc=t, fontname="Arial", fontsize=16];
-    node [fontname="Arial", fontsize=12, shape=box, style=filled, fillcolor="#eef6ff"];
-    edge [fontname="Arial", fontsize=11, arrowsize=0.7];
+           size="16,16!", margin=0,
+           label="Ownership transfer\nModeled/prototype interactions, not captured traffic",
+           labelloc=t, fontname="Arial", fontsize=24];
+    node [fontname="Arial", fontsize=22, shape=box, style=filled, fillcolor="#eef6ff"];
+    edge [fontname="Arial", fontsize=18, arrowsize=0.9];
 
-    o [label="Enrolled current owner", pos="0,760!"];
-    b [label="Eligible successor", pos="240,760!"];
-    s [label="Owned device\nOwnership authority", pos="520,760!"];
-    m [label="Authentication authority", pos="820,760!"];
-    d [label="Device-held\nownership record", pos="1120,760!"];
+    o [label="Enrolled\ncurrent owner", pos="0,1000!"];
+    b [label="Eligible\nsuccessor", pos="300,1000!"];
+    s [label="Owned device\nOwnership authority", pos="650,1000!"];
+    m [label="Authentication\nauthority", pos="1000,1000!"];
+    d [label="Device-held\nownership record", pos="1430.25,1000!"];
 
     node [shape=point, width=0.01, label="", style=solid];
-    o1 [pos="0,680!"]; s1 [pos="520,680!"];
-    s2 [pos="520,620!"]; m2 [pos="820,620!"];
-    m3 [pos="820,560!"]; s3 [pos="520,560!"];
-    o4 [pos="0,500!"]; s4 [pos="520,500!"];
-    s5 [pos="520,440!"]; m5 [pos="820,440!"];
-    m6 [pos="820,380!"]; s6 [pos="520,380!"];
-    s7 [pos="520,320!"]; d7 [pos="1120,320!"];
-    d8 [pos="1120,260!"]; s8 [pos="520,260!"];
-    o9 [pos="0,200!"]; b9 [pos="240,200!"];
-    b10 [pos="240,140!"]; s10 [pos="520,140!"];
-    s11 [pos="520,80!"]; m11 [pos="820,80!"];
-    m12 [pos="820,20!"]; s12 [pos="520,20!"];
-    b13 [pos="240,-40!"]; s13 [pos="520,-40!"];
-    s14 [pos="520,-100!"]; d14 [pos="1120,-100!"];
-    d15 [pos="1120,-160!"]; s15 [pos="520,-160!"];
-    b16 [pos="240,-220!"]; s16 [pos="520,-220!"];
-    oe [pos="0,-280!"]; be [pos="240,-280!"]; se [pos="520,-280!"];
-    me [pos="820,-280!"]; de [pos="1120,-280!"];
+    o1 [pos="0,900!"]; s1 [pos="650,900!"];
+    s2 [pos="650,820!"]; m2 [pos="1000,820!"];
+    m3 [pos="1000,740!"]; s3 [pos="650,740!"];
+    o4 [pos="0,660!"]; s4 [pos="650,660!"];
+    s5 [pos="650,580!"]; m5 [pos="1000,580!"];
+    m6 [pos="1000,500!"]; s6 [pos="650,500!"];
+    s7 [pos="650,420!"]; d7 [pos="1430.25,420!"];
+    d8 [pos="1430.25,340!"]; s8 [pos="650,340!"];
+    o9 [pos="0,260!"]; b9 [pos="300,260!"];
+    b10 [pos="300,180!"]; s10 [pos="650,180!"];
+    s11 [pos="650,100!"]; m11 [pos="1000,100!"];
+    m12 [pos="1000,20!"]; s12 [pos="650,20!"];
+    b13 [pos="300,-60!"]; s13 [pos="650,-60!"];
+    s14 [pos="650,-140!"]; d14 [pos="1430.25,-140!"];
+    d15 [pos="1430.25,-220!"]; s15 [pos="650,-220!"];
+    b16 [pos="300,-300!"]; s16 [pos="650,-300!"];
+    oe [pos="0,-370!"]; be [pos="300,-370!"]; se [pos="650,-370!"];
+    me [pos="1000,-370!"]; de [pos="1430.25,-370!"];
 
     edge [style=dashed, color="#aaaaaa", arrowhead=none];
     o -> o1 -> o4 -> o9 -> oe;
@@ -40,23 +41,42 @@ digraph OwnershipHappy {
     d -> d7 -> d8 -> d14 -> d15 -> de;
 
     edge [style=solid, color="#23364d", arrowhead=normal];
-    o1 -> s1 [label="CreateSession(offer, credential)"];
-    s2 -> m2 [label="Verify owner + fresh MFA"];
-    m3 -> s3 [label="Verified identity/scope", style=dashed];
-    o4 -> s4 [label="Offer(successor, session)"];
-    s5 -> m5 [label="Check successor eligibility"];
-    m6 -> s6 [label="Eligible", style=dashed];
-    s7 -> d7 [label="Persist pending offer"];
-    d8 -> s8 [label="Offer recorded; owner/grants unchanged", style=dashed];
-    o9 -> b9 [label="Offer details delivered out of band", style=dashed];
-    b10 -> s10 [label="CreateSession(accept, credential)"];
-    s11 -> m11 [label="Verify successor + fresh MFA"];
-    m12 -> s12 [label="Verified identity/scope", style=dashed];
-    b13 -> s13 [label="Accept(session, credential)"];
-    s14 -> d14 [label="Atomic owner/version update; clear grants, offer, sessions"];
-    d15 -> s15 [label="Commit", style=dashed];
-    s16 -> b16 [label="Transfer succeeded", style=dashed];
+    o1 -> s1;
+    s2 -> m2;
+    m3 -> s3 [style=dashed];
+    o4 -> s4;
+    s5 -> m5;
+    m6 -> s6 [style=dashed];
+    s7 -> d7;
+    d8 -> s8 [style=dashed];
+    o9 -> b9 [style=dashed];
+    b10 -> s10;
+    s11 -> m11;
+    m12 -> s12 [style=dashed];
+    b13 -> s13;
+    s14 -> d14;
+    d15 -> s15 [style=dashed];
+    s16 -> b16 [style=dashed];
 
-    note [shape=box, style=filled, fillcolor="#fff8df",
-          pos="560,-350!", label="Only the device owns the durable record; the authentication authority is a separate logical service.\nIts physical deployment location is unspecified; it is not an ownership broker.\nTime runs downward. Solid arrows: calls; dashed arrows: returns or out-of-band delivery."];
+    // Explicit midpoint positions keep labels centered over arrows in SVG.
+    node [shape=plaintext, margin=0, fontname="Arial", fontsize=18];
+    label1 [label="CreateSession(offer, credential)", pos="325,910!"];
+    label2 [label="Verify owner + fresh MFA", pos="825,830!"];
+    label3 [label="Verified identity/scope", pos="825,750!"];
+    label4 [label="Offer(successor, session)", pos="325,670!"];
+    label5 [label="Check successor eligibility", pos="825,590!"];
+    label6 [label="Eligible", pos="825,510!"];
+    label7 [label="Persist pending offer", pos="1040.125,430!"];
+    label8 [label="Offer recorded; owner/grants unchanged", pos="1040.125,350!"];
+    label9 [label="Offer details delivered\nout of band", pos="150,270!"];
+    label10 [label="CreateSession(accept,\ncredential)", pos="475,190!"];
+    label11 [label="Verify successor + fresh MFA", pos="825,110!"];
+    label12 [label="Verified identity/scope", pos="825,30!"];
+    label13 [label="Accept(session, credential)", pos="475,-50!"];
+    label14 [label="Atomic owner/version update;\nclear grants, offer, sessions", pos="1040.125,-130!"];
+    label15 [label="Commit", pos="1040.125,-210!"];
+    label16 [label="Transfer succeeded", pos="475,-290!"];
+
+    note [shape=box, style=filled, fillcolor="#fff8df", fontsize=18,
+          pos="675,-474!", label="Only the device owns the durable record; the authentication authority is a separate logical service.\nIts physical deployment location is unspecified; it is not an ownership broker.\nTime runs downward. Solid arrows: calls; dashed arrows: returns or out-of-band delivery."];
 }
