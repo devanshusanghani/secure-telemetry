@@ -53,7 +53,8 @@ the lab VM or daily-server). On Windows use Git Bash or WSL; paths like
    ```bash
    bash tools/check.sh
    ```
-   Working: every stage prints OK and the last line shows the pytest summary.
+   Working: each `==> Ruff / Mypy / Bandit / Dependency audit / Secret scan / Pytest` header is
+   followed by no errors, the script exits 0, and the last line is the pytest summary.
    Offline? `ST_ALLOW_OFFLINE_AUDIT=1 bash tools/check.sh` skips only pip-audit and says so.
 2. The test suite on its own, by tier:
    ```bash
@@ -77,7 +78,7 @@ the lab VM or daily-server). On Windows use Git Bash or WSL; paths like
    The first ends with `No error has been found`. The second ends with
    `Action property TransferOnlyToNamedBuyer is violated`, which shows the model can catch a broken check.
    Daniel's device-side models run the same way; their expected results are in `models/results.md`
-   (for example `OwnershipTransferAsync.cfg` with `OwnershipTransferAsync.tla`: no error, 3,716,288 distinct states, about 6 minutes on 4 workers).
+   (for example `OwnershipTransferAsync.cfg` with `OwnershipTransferAsync.tla`: no error, 3,716,288 distinct states; the largest model, so allow several minutes).
 5. Optional: re-render the SysML diagrams with `bash tools/render_sysml.sh`. The SVGs land in `docs/sysml/rendered/`.
 
 ## Part 3. Make the certificates on the laptop (10 min)
@@ -105,6 +106,7 @@ The CA private key never leaves the laptop. Use a folder outside the repo.
    `deploy/restricted-ssh.md` §3). You can do this later, in Part 5.
 4. Copy the folder to daily-server and lock it down:
    ```bash
+   ssh daily-server 'mkdir -p -m 700 ~/st-secrets'
    scp -r ~/st-secrets/deploy daily-server:st-secrets/
    ssh daily-server 'chmod -R go-rwx ~/st-secrets'
    ```
@@ -235,7 +237,7 @@ For each of the six scenarios in `evidence/README.md`:
 2. Run the scenario from the demo runbook.
 3. Stop the capture and save the logs:
    ```bash
-   sudo kill %1
+   sudo pkill -INT -x tcpdump
    journalctl -u st-api -u st-ingest -o cat --since -10min > evidence/raw/dealer.log
    ```
 4. Turn it into a labeled sequence diagram:

@@ -6,7 +6,7 @@ automatically, so a failed live step can be backed by its test output.
 
 **Before the demo** (deployment per [`deploy/README.md`](../deploy/README.md)):
 
-- Services up: `systemctl is-active st-ingest st-api`, and `bash deploy/smoke.sh` shows 8 PASS.
+- Services up: `systemctl is-active st-ingest st-api`, and `bash deploy/smoke.sh` shows 9 PASS.
 - The replay gateway runs for `A-S01`: `sudo systemctl start st-gateway@A-S01`. This is
   the S01 excerpt, which has engine data and the MITM frames at SA 0x27.
 - Live gateways if the boards are up: `st-gateway@A-ENG-45`, `@A-DET-46`, `@A-BRK-51`.
