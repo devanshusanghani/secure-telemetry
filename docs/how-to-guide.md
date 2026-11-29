@@ -133,7 +133,7 @@ refuses a folder inside the repository or on a Windows drive.
 bash tools/local_stack.sh up
 ```
 The first run makes a throwaway CA, the server certificate, the `A-S01` gateway certificate and the
-two database keys. Working:
+two database keys. Working, the last lines are (paths print in full):
 ```
 started ingest (pid ..., log ~/st-local/logs/ingest.log)
 started api (pid ..., log ~/st-local/logs/api.log)
@@ -173,10 +173,13 @@ which does not apply here), and a health line where `samples` and `uplink sent` 
 Follow `docs/demo-runbook.md` from §0, with three changes:
 - In §0 use `CA=$HOME/st-local/ca/ca.pem` (the `API=https://127.0.0.1:9443/v1` line stays the same).
 - Skip the `systemctl` lines in "Before the demo"; `status` (A3) covers them.
-- In §7, instead of `journalctl ...` run `grep 'pipeline=' ~/st-local/logs/gateway-A-S01.log | tail -1`.
+- In §7, instead of `journalctl ...` run `grep 'health=' ~/st-local/logs/gateway-A-S01.log | tail -1`.
 
 Everything else is the same commands with the same expected answers: owner reads A-S01 after
 enrolling, dealer and maker get 403, transfer to buyer cuts off the old owner, and so on.
+If `latest` comes back with `"samples": []`, the replay is in the excerpt's MITM window (about 30 s
+of every 60 s loop): the attack frames are dropped, so there is no fresh engine data. Wait 20–30 s and
+repeat; `/telemetry` (last hour) always has data. The same applies on daily-server.
 
 ### A5. End-to-end and conformance tests against the local stack (1 min)
 
@@ -196,7 +199,7 @@ The file is read in place from the Windows drive, which is fine because it is da
 Nothing is copied or committed: `CAN_Data/` is git-ignored and the archive builder refuses it.
 Measured: about 1,400 frames/s, with thousands of SA 0x27 frames dropped in the first minute.
 `--speed 5` plays five times faster (timestamps are scaled so they stay inside the server's
-time window). Pauses longer than 1 s in the log are shortened to 1 s; change that with `--max-gap`.
+time window). Pauses longer than 1 s in the log are shortened to 1 s; `--max-gap 5` keeps up to 5 s.
 `bash tools/local_stack.sh restart` keeps the file and speed you chose.
 
 ### A7. Stop or start over
@@ -225,6 +228,8 @@ cp /mnt/c/Users/Dev/.ssh/known_hosts ~/.ssh/ 2>/dev/null || true
 chmod 600 ~/.ssh/config ~/.ssh/id_rsa
 ssh daily-server hostname           # prints the server's name
 ```
+Your config uses `IdentityFile ~/.ssh/id_rsa`, which works unchanged in WSL. A line with a Windows
+path (`C:\...`) would need to become `~/.ssh/...`.
 Optional, before deploying: check that a board is up and its bus is live. This only listens, for 5
 seconds, through `ProxyJump daily-server`:
 ```bash
@@ -297,9 +302,10 @@ The CA private key never leaves the laptop. Use a folder in your WSL home, outsi
 
 ### B2. Deploy to daily-server (30 min)
 
-1. Log in and get the code:
+1. Log in, install what the deployment needs, and get the code:
    ```bash
    ssh daily-server
+   sudo apt install -y git rsync python3-venv openssl curl tcpdump
    git clone https://github.com/devanshusanghani/secure-telemetry.git && cd secure-telemetry
    git switch feature/secure-telemetry
    ```
@@ -349,7 +355,10 @@ The CA private key never leaves the laptop. Use a folder in your WSL home, outsi
 
 ### B3. Connect the live lab boards, read-only (20 min per board)
 
-Never install anything on the boards and never transmit on their bus.
+Never install anything on the boards and never transmit on their bus. The board accounts belong to
+their owners (delijah4, vlynn17, ssoman): ask before adding a key. If someone says no, use your
+team's own devices instead, `beacon47` (192.168.1.47, user `waydan`) or `bbb48` (192.168.1.48,
+user `dev`): the same steps, with that HostName and User in the `Host` block.
 
 1. Make one key per board (as `tgw`):
    ```bash
@@ -358,19 +367,32 @@ Never install anything on the boards and never transmit on their bus.
    ```
    Old Beacons (dropbear) may need `-t rsa -b 3072`.
 2. Add the public key to the board's `~/.ssh/authorized_keys` with the forced command
-   (`can0` on beacon_4 and beacon_46, `can1` on the BeagleBone):
+   (`can0` on beacon_4 and beacon_46, `can1` on the BeagleBone). After the options, paste the
+   **whole** line from the `.pub` file (`ssh-ed25519 AAAA... st-gateway A-ENG-45`, or `ssh-rsa ...`
+   for an RSA key):
+   ```bash
+   sudo cat /etc/secure-telemetry/gateway/home/.ssh/id_ed25519_A-ENG-45.pub
+   ```
    ```
    command="candump -L can0",no-pty,no-port-forwarding,no-agent-forwarding,no-X11-forwarding ssh-ed25519 AAAA... st-gateway A-ENG-45
    ```
-3. Make sure its `Host` block is in `ssh_config` (B1 step 3), redeploy
-   with `sudo ST_SECRETS=$HOME/st-secrets/deploy bash deploy/deploy.sh`, and pin the host key
-   with `ssh-keyscan` as described there.
-4. Prove the key can only read:
+3. Make sure its `Host` block is in `~/st-secrets/deploy/ssh_config` (B1 step 3) and redeploy with
+   `sudo ST_SECRETS=$HOME/st-secrets/deploy bash deploy/deploy.sh`.
+4. Pin the board's host key for `tgw`, after checking it against the one your laptop already trusts:
    ```bash
-   sudo -u tgw ssh beacon_4                               # prints candump lines only
-   sudo -u tgw ssh -N -L 9000:127.0.0.1:22 beacon_4       # refused: no forwarding
+   ssh-keyscan 192.168.1.45 > /tmp/beacon_4.keys 2>/dev/null
+   ssh-keygen -lf /tmp/beacon_4.keys            # on daily-server
+   ssh-keygen -lF 192.168.1.45                  # on the laptop (WSL); the fingerprints must match
+   sudo -u tgw tee -a /etc/secure-telemetry/gateway/home/.ssh/known_hosts < /tmp/beacon_4.keys > /dev/null
    ```
-5. Restart that board's gateway and check its health line:
+   (`sudo -u tgw ssh-keyscan ... >> file` does not work: the `>>` runs as you, not as `tgw`.)
+5. Prove the key can only read:
+   ```bash
+   sudo -u tgw timeout 5 ssh -T beacon_4 | head -3               # candump lines only
+   sudo -u tgw timeout 5 ssh -T beacon_4 'cansend can0 123#00' | head -3   # still candump: the command is forced
+   sudo -u tgw ssh -T -W 127.0.0.1:22 beacon_4 < /dev/null       # "administratively prohibited": no forwarding
+   ```
+6. Restart that board's gateway and check its health line:
    ```bash
    sudo systemctl restart st-gateway@A-ENG-45
    journalctl -u st-gateway@A-ENG-45 -o cat -n 3          # health={'state': 'ok', ...}
@@ -476,6 +498,6 @@ For each of the six scenarios in `evidence/README.md`:
 | Gateway log shows 403 | Asset not registered yet, or ingest not restarted after registration | A2 (local) or B2 step 4, then `sudo systemctl restart st-ingest` |
 | Gateway log shows 409 | A replayed or old sequence number (for example the clock went backwards) | Check NTP; the next batch with a higher seq is accepted |
 | API returns 429 at login | Account locked after 5 failed attempts | Wait 15 minutes or use another demo account |
-| 403 on offer/accept/grant | MFA older than 5 minutes | `POST /v1/auth/reauth` with a fresh TOTP code (runbook §6) |
+| 403 on offer/accept/grant | MFA older than 5 minutes, or the account is simply not allowed (the runbook's expected 403s) | `POST /v1/auth/reauth` with a fresh TOTP code (runbook §6) |
 | `smoke.sh` says CA not readable | Deployed before `/etc/secure-telemetry/ca.pem` existed | Re-run `deploy.sh` |
 | `build_archive.sh` refuses a file | It found a key, DB, capture, raw CAN data or large file | Remove it from the commit; the message names it |

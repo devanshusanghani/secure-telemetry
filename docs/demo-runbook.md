@@ -154,7 +154,7 @@ The gateway certificate for `A-ENG-45` is refused (403) for `A-S01`, and the att
 | Symptom | Action |
 |---|---|
 | A live board is quiet | Its gateway logs `no frames`; use `A-S01` |
-| `latest` returns no samples | The replay gateway is not running, or more than 10 s have passed; check `systemctl status st-gateway@A-S01` |
+| `latest` returns no samples | The S01 excerpt loops about every 60 s: 30 s of engine data, then 30 s of the MITM window, whose SA 0x27 frames are dropped, so `latest` (≤ 10 s old) can be empty for about 20 s. Wait and repeat, or show `/telemetry` (last hour). Otherwise the gateway is not running: `systemctl status st-gateway@A-S01` |
 | 401 after a pause | Session idle > 15 min; log in again |
 | 403 on offer/accept/grant | MFA older than 5 min; `POST /auth/reauth` |
 | 429 on login | Lockout after 5 failures; wait 15 min or use another demo account |
