@@ -38,15 +38,21 @@ Host beacon_4
     MACs +hmac-sha1
     Ciphers +aes128-cbc
 ```
-Pin the host keys: `sudo -u tgw ssh-keyscan 192.168.1.45 >> .../.ssh/known_hosts`
-and compare the fingerprint with the one you accepted interactively.
+Pin the host keys (the `>>` of `sudo -u tgw ssh-keyscan ... >> file` would run as you, not
+`tgw`, so write through `tee`), after comparing the fingerprint with the one your laptop trusts
+(`ssh-keygen -lF 192.168.1.45` there):
+
+```bash
+ssh-keyscan 192.168.1.45 > /tmp/beacon_4.keys 2>/dev/null && ssh-keygen -lf /tmp/beacon_4.keys
+sudo -u tgw tee -a /etc/secure-telemetry/gateway/home/.ssh/known_hosts < /tmp/beacon_4.keys > /dev/null
+```
 
 ## 4. Verify the restriction
 
 ```bash
-sudo -u tgw ssh beacon_4              # prints candump lines, nothing else
-sudo -u tgw ssh beacon_4 'cansend can0 123#00'   # still only candump (forced)
-sudo -u tgw ssh -N -L 9000:127.0.0.1:22 beacon_4 # refused: no port forwarding
+sudo -u tgw timeout 5 ssh -T beacon_4 | head -3                         # candump lines, nothing else
+sudo -u tgw timeout 5 ssh -T beacon_4 'cansend can0 123#00' | head -3   # still only candump (forced)
+sudo -u tgw ssh -T -W 127.0.0.1:22 beacon_4 < /dev/null                 # "administratively prohibited": no forwarding
 ```
 
 ## 5. Per-asset environment file (`$ST_SECRETS/<ASSET>.env`)

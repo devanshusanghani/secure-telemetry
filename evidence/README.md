@@ -12,7 +12,7 @@ records) and the access log adds the route and status per connection.
 mkdir -p evidence/raw evidence/sequence
 sudo tcpdump -i lo -w evidence/raw/dealer.pcap 'tcp port 8443 or tcp port 9443' &   # start capture
 #   ... run the scenario (e.g. the dealer takeover steps in docs/demo-runbook.md) ...
-sudo kill %1
+sudo pkill -INT -x tcpdump
 journalctl -u st-api -u st-ingest -o cat --since -10min > evidence/raw/dealer.log
 python3 tools/pcap_to_sequence.py --pcap evidence/raw/dealer.pcap --log evidence/raw/dealer.log \
     --out evidence/sequence/dealer --title "Dealer takeover attempt (test_acc_dealer_cannot_take_over)"

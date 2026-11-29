@@ -144,6 +144,7 @@ def _parse_batch(raw: bytes) -> tuple[str, int, list[dict[str, Any]]]:
 
 class IngestServer(ThreadingHTTPServer):
     daemon_threads = True
+    request_queue_size = 128  # listen backlog; the stdlib default of 5 overflows under bursts
 
     def __init__(self, cfg: IngestConfig) -> None:
         check_key_files(

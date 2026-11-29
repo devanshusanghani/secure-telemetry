@@ -60,9 +60,17 @@ hits="$(grep -rlaE --exclude-dir=fixtures \
         '^ *\([0-9]+\.[0-9]+\) +[a-z]+[0-9]+ +[0-9A-Fa-f]{3,8}(#| +\[[0-9]\])' "$work")" || rc=$?
 [ "$rc" -eq 1 ] || refuse "raw candump data outside tests/fixtures (or scan error $rc):" "$hits"
 
-# 3. Large files (raw logs) - the committed fixture excerpt is ~326 KB.
-big="$(cd "$work" && find . -type f -size +2M -print)"
+# 3. Large files (raw logs) - the committed fixture excerpt is ~326 KB. The one
+#    exception is the team's slide deck, named exactly, capped at 10 MB, and
+#    opened: a .pptx is a zip, so tools/check_deck.py (from the archived
+#    revision) checks its members.
+DECK='./documents/waydev-secure-telemetry.pptx'
+big="$(cd "$work" && find . -type f -size +2M ! -path "$DECK" -print)"
 [ -z "$big" ] || refuse "files over 2 MB (raw data?):" "$big"
+if [ -f "$work/$DECK" ]; then
+    [ "$(stat -c %s "$work/$DECK")" -le 10485760 ] || refuse "slide deck over 10 MB: $DECK"
+    python3 -I "$work/tools/check_deck.py" "$work/$DECK" || refuse "slide deck content check failed: $DECK"
+fi
 
 # 4. detect-secrets, judged exactly like tools/check.sh: a finding passes only
 #    if (file, type, hashed_secret) is audited as a false positive IN THE

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import math
 import queue
 import threading
 import time
@@ -29,7 +30,7 @@ log = logging.getLogger("secure_telemetry.gateway")
 
 def _source(a: argparse.Namespace) -> Any:
     if a.source == "replay":
-        return LogReplaySource(a.replay, speed=a.speed)
+        return LogReplaySource(a.replay, speed=a.speed, max_gap=a.max_gap)
     if a.source == "ssh":
         return SshCandumpSource(a.ssh_host, a.iface)
     return SocketCanSource(a.iface)
@@ -94,6 +95,13 @@ def pump(
         raise failure[0]
 
 
+def _seconds(text: str) -> float:
+    value = float(text)
+    if not (math.isfinite(value) and value > 0):
+        raise argparse.ArgumentTypeError("must be a positive number of seconds")
+    return value
+
+
 def run(argv: list[str]) -> None:
     p = argparse.ArgumentParser(prog="secure_telemetry gateway")
     p.add_argument("--asset", required=True)
@@ -101,6 +109,9 @@ def run(argv: list[str]) -> None:
     p.add_argument("--replay", type=Path)
     p.add_argument("--speed", type=float, default=1.0)
     p.add_argument("--loop", action="store_true", help="restart the replay at the end")
+    p.add_argument(
+        "--max-gap", type=_seconds, default=1.0, help="shorten log pauses to this many seconds"
+    )
     p.add_argument("--ssh-host")
     p.add_argument("--iface", default="can0")
     p.add_argument("--url", required=True)

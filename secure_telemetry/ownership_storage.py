@@ -1,12 +1,11 @@
 import os
 import sqlite3
+from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
 from pathlib import Path
-from typing import Callable, Iterator
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-
 
 _FORMAT = b"STOW\x01"
 
@@ -31,7 +30,11 @@ class OwnershipTransaction:
         if row is None:
             return None
         envelope = row[0]
-        if not isinstance(envelope, bytes) or len(envelope) < 33 or not envelope.startswith(_FORMAT):
+        if (
+            not isinstance(envelope, bytes)
+            or len(envelope) < 33
+            or not envelope.startswith(_FORMAT)
+        ):
             raise OwnershipError("state_integrity")
         offset = len(_FORMAT)
         try:
@@ -67,16 +70,15 @@ class OwnershipStore:
             self.path.parent.mkdir(parents=True, exist_ok=True)
         try:
             uri = self.path.resolve().as_uri() + ("?mode=rwc" if initialize else "?mode=rw")
-            with closing(sqlite3.connect(uri, uri=True, timeout=5)) as connection:
-                with connection:
-                    connection.execute("PRAGMA synchronous = FULL")
-                    if initialize:
-                        connection.execute(
-                            "CREATE TABLE IF NOT EXISTS ownership "
-                            "(asset TEXT PRIMARY KEY, envelope BLOB NOT NULL)"
-                        )
-                    else:
-                        connection.execute("SELECT asset, envelope FROM ownership LIMIT 0")
+            with closing(sqlite3.connect(uri, uri=True, timeout=5)) as connection, connection:
+                connection.execute("PRAGMA synchronous = FULL")
+                if initialize:
+                    connection.execute(
+                        "CREATE TABLE IF NOT EXISTS ownership "
+                        "(asset TEXT PRIMARY KEY, envelope BLOB NOT NULL)"
+                    )
+                else:
+                    connection.execute("SELECT asset, envelope FROM ownership LIMIT 0")
         except sqlite3.Error as error:
             raise OwnershipError("state_unavailable") from error
 
@@ -107,8 +109,9 @@ class OwnershipStore:
         )
 
     @contextmanager
-    def transaction(self, asset: str, *,
-                    before_commit: Callable[[], None] | None = None) -> Iterator[OwnershipTransaction]:
+    def transaction(
+        self, asset: str, *, before_commit: Callable[[], None] | None = None
+    ) -> Iterator[OwnershipTransaction]:
         connection = None
         try:
             # mode=rw prevents a deleted/unavailable authority from becoming

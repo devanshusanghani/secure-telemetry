@@ -12,6 +12,7 @@ not trusted (and some have no RTC).
 
 from __future__ import annotations
 
+import math
 import re
 import subprocess  # fixed argv, no shell  # noqa: S404  # nosec B404
 import threading
@@ -28,34 +29,47 @@ _HOST_ALIAS = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,62}")  # an ssh_config Ho
 
 
 class LogReplaySource:
+    """Replay a candump log, paced by its own timestamps and rebased to now.
+
+    A gap longer than ``max_gap`` log-seconds (a log cut from several capture
+    windows, like the S01 excerpt) is shortened to ``max_gap``, in the pacing and
+    in the stamped times alike, so the gateway does not go silent for the length
+    of the gap and its stamps never run ahead of the wall clock.
+    """
+
     def __init__(
         self,
         path: Path,
         speed: float = 1.0,
         rebase_to: float | None = None,
         sleep: Callable[[float], Any] = time.sleep,
+        max_gap: float = 1.0,
     ) -> None:
+        if not (math.isfinite(max_gap) and max_gap > 0):
+            raise ValueError("max_gap must be a positive number of seconds")
         self.path, self.speed, self.rebase_to, self._sleep = Path(path), speed, rebase_to, sleep
+        self.max_gap = max_gap
 
     def __iter__(self) -> Iterator[Frame]:
         base = time.time() if self.rebase_to is None else self.rebase_to
-        first: float | None = None
+        # Stamp at the same rate the frames are paced, so a sped-up replay
+        # does not drift into the server's future window (or fall behind it).
+        rate = self.speed if self.speed > 0 else 1.0
+        elapsed = 0.0  # log-seconds replayed so far, with long gaps shortened
         prev: float | None = None
         with self.path.open("r", errors="replace") as fh:
             for line in fh:
                 frame = parse_line(line)
                 if frame is None:
                     continue
-                if first is None:
-                    first = frame.ts
-                if self.speed > 0 and prev is not None and frame.ts > prev:
-                    self._sleep((frame.ts - prev) / self.speed)
+                if prev is not None and frame.ts > prev:
+                    step = min(frame.ts - prev, self.max_gap)
+                    elapsed += step
+                    if self.speed > 0:
+                        self._sleep(step / self.speed)
                 prev = frame.ts
-                # Stamp at the same rate the frames are paced, so a sped-up replay
-                # does not drift into the server's future window (or fall behind it).
-                rate = self.speed if self.speed > 0 else 1.0
                 yield Frame(
-                    base + (frame.ts - first) / rate,
+                    base + elapsed / rate,
                     frame.channel,
                     frame.can_id,
                     frame.extended,

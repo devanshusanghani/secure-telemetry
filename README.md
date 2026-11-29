@@ -165,13 +165,22 @@ Proposed transfer default: previous grants do not survive transfer; the successo
 
 ## WBS 1.6: Device-held ownership authority
 
+> **Status (2026-11-29):** the *deployed* ownership authority is the server
+> module [`secure_telemetry/ownership.py`](./secure_telemetry/ownership.py),
+> used by the API and checked by [`models/TelemetryPolicy.tla`](./models/TelemetryPolicy.tla).
+> The device-held service below, [`secure_telemetry/device_ownership.py`](./secure_telemetry/device_ownership.py),
+> is a tested design study for the device-side protocol. It is not wired to any
+> service or deployed (the lab boards belong to other students). See
+> [docs/architecture/architecture.md](./docs/architecture/architecture.md) §2 and
+> [docs/how-to-guide.md](./docs/how-to-guide.md) for running the deployed system.
+
 The [ownership models](./models/README.md) now initialize every device with
 an owner (for example a dealer/manufacturer) at version 1. First customer
 acquisition is ordinary transfer; no unowned/enrollment-token state is modeled.
 The Python service and sequence diagrams retain the earlier enrollment flow;
 matching their initialization to the revised models remains follow-up work.
 
-The device-local [ownership authority](./secure_telemetry/ownership.py) has encrypted
+The device-local [ownership authority](./secure_telemetry/device_ownership.py) has encrypted
 transactional state in a dedicated device-held SQLite database. Deploy
 `DeviceOwnershipService` on the owned device with a fixed asset identity,
 local records/key, and trusted availability checks. No central broker or
@@ -219,6 +228,14 @@ implementation remain follow-up work.
 Use a terse set of focused models rather than one monolithic state machine. Each model covers only the state needed for its policy goal; safety and liveness properties express those high-level goals rather than testing every transition individually. Production endpoint count remains unspecified; TLC explores documented small finite configurations. The initial focused models, bounded configurations, assumptions, and future test mapping are in [models/README.md](./models/README.md).
 
 ## WBS 1.2: Local transport and storage prototype
+
+> **Superseded.** This section describes the first framework-free prototype
+> (TLS 1.2+, `/telemetry` routes, `read`/`publish`/`admin` policy entries). It
+> was replaced by the TLS 1.3 ingest server and API (`ingest_server.py`,
+> `api.py`), SQLCipher storage and the owner-managed grants described in
+> [docs/architecture/architecture.md](./docs/architecture/architecture.md). The
+> commands below no longer work. Current install, test, deploy and demo steps:
+> [docs/how-to-guide.md](./docs/how-to-guide.md).
 
 The initial Python increment is a local, framework-free prototype, not a lab
 deployment. It uses TLS 1.2 or newer with mutual certificate authentication for

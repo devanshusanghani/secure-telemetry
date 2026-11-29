@@ -100,9 +100,12 @@ def main(argv: list[str]) -> None:
                 raise SystemExit(
                     "an admin already exists; use --admin <name> create-user --kind admin"
                 )
-            _, uri = auth.create_user(
-                conn, a.username, _secret("new admin password: "), "individual", "admin"
-            )
+            try:
+                _, uri = auth.create_user(
+                    conn, a.username, _secret("new admin password: "), "individual", "admin"
+                )
+            except ValueError as err:  # weak password, bad username: one line, no traceback
+                raise SystemExit(f"refused: {err}") from None
             print(f"admin created. Add this to the authenticator app (shown once):\n{uri}")
             return
         if not a.admin:
@@ -113,9 +116,12 @@ def main(argv: list[str]) -> None:
             raise SystemExit(f"admin login failed: {err}") from None
         try:
             if a.cmd == "create-user":
-                _, uri = auth.create_user(
-                    conn, a.username, _secret("new user password: "), a.org, a.kind
-                )
+                try:
+                    _, uri = auth.create_user(
+                        conn, a.username, _secret("new user password: "), a.org, a.kind
+                    )
+                except ValueError as err:
+                    raise SystemExit(f"refused: {err}") from None
                 print(f"user {a.username} created. Authenticator URI (shown once):\n{uri}")
             elif a.cmd == "register-asset":
                 der = ssl.PEM_cert_to_DER_cert(a.gateway_cert.read_text(encoding="ascii"))

@@ -186,3 +186,36 @@ def test_source_error_is_raised_not_swallowed() -> None:
 
     with pytest.raises(OSError, match="interface went down"):
         pump(Broken(), Null(), Null(), flush_every=0.05, health_every=0.1)
+
+
+def _gapped_log(tmp_path: Path) -> Path:
+    # Two windows 2620 s apart, like tests/fixtures/s01_excerpt.log.
+    lines = [f"({t:.6f}) can1 18FEF100#0011223344556677" for t in (0.0, 0.5, 1.0, 2621.0, 2621.5)]
+    log = tmp_path / "gap.log"
+    log.write_text("\n".join(lines) + "\n", encoding="ascii")
+    return log
+
+
+def test_replay_compresses_long_gaps(tmp_path: Path) -> None:
+    """A gap between capture windows must not silence the gateway for 44 minutes:
+    it is cut to max_gap, in the pacing and in the stamped times alike."""
+    slept: list[float] = []
+    src = LogReplaySource(_gapped_log(tmp_path), speed=1.0, rebase_to=0.0, sleep=slept.append)
+    stamps = [f.ts for f in src]
+    assert max(slept) <= 1.0
+    assert stamps == pytest.approx([0.0, 0.5, 1.0, 2.0, 2.5])
+    assert sum(slept) == pytest.approx(stamps[-1])
+
+
+def test_replay_gap_limit_is_configurable(tmp_path: Path) -> None:
+    slept: list[float] = []
+    src = LogReplaySource(_gapped_log(tmp_path), speed=1.0, rebase_to=0.0, sleep=slept.append, max_gap=5.0)
+    stamps = [f.ts for f in src]
+    assert stamps[3] == pytest.approx(6.0)
+    assert max(slept) == pytest.approx(5.0)
+
+
+@pytest.mark.parametrize("bad", [0.0, -1.0, float("nan"), float("inf")])
+def test_replay_rejects_a_bad_gap_limit(tmp_path: Path, bad: float) -> None:
+    with pytest.raises(ValueError, match="max_gap"):
+        LogReplaySource(_gapped_log(tmp_path), max_gap=bad)

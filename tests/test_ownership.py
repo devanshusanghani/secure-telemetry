@@ -10,7 +10,7 @@ from dataclasses import replace
 
 import pytest
 
-from secure_telemetry.ownership import (
+from secure_telemetry.device_ownership import (
     OwnershipError,
     OwnershipService,
     VerifiedIdentity,
@@ -253,9 +253,8 @@ def test_rollback_and_safe_audit(setup, monkeypatch, caplog):
         raise sqlite3.OperationalError("injected write failure")
 
     monkeypatch.setattr(OwnershipTransaction, "write", fail)
-    with caplog.at_level(logging.INFO):
-        with pytest.raises(OwnershipError, match="state_unavailable"):
-            service.accept("asset", session, "buyer")
+    with caplog.at_level(logging.INFO), pytest.raises(OwnershipError, match="state_unavailable"):
+        service.accept("asset", session, "buyer")
     assert service.snapshot("asset") == before
     assert token not in caplog.text and session not in caplog.text
     assert "outcome=success" not in caplog.text

@@ -44,7 +44,8 @@ login or a valid certificate.
 | Reader/owner API | `api.py`, `api_main.py` | Routes in `docs/interfaces/api-contract.md`; sessions; one PDP call per requested signal or action |
 | PDP | `pdp.py`, `model.py` | `decide()` deny-by-default, reason codes, fail closed |
 | Auth | `auth.py` | argon2id, TOTP, MFA token, sessions, lockout, reauth |
-| Ownership | `ownership.py` | Register, enroll, grant, revoke, offer, cancel, accept (atomic), epochs, audit |
+| Ownership | `ownership.py` | Register, enroll, grant, revoke, offer, cancel, accept (atomic), epochs, audit. **The deployed ownership authority.** |
+| Device-side ownership (design study) | `device_ownership.py`, `ownership_storage.py` | Device-held ownership record with an injected authentication authority (WBS 1.6). Tested (`tests/test_ownership.py`, `tests/test_device_ownership.py`) and model-checked (`models/OwnershipTransfer*.tla`), **not wired to any service and not deployed**; its version is not linked to the server epoch |
 | Storage | `db.py`, `storage.py` | SQLCipher schema with constraints and triggers; `SampleCipher` with AAD |
 | Provisioning | `cli.py`, `deploy/pki/` | Bootstrap admin, create user, register asset (prints enrollment code once, writes policy entry) |
 
