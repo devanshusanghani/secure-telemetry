@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import configparser
+import os
 import re
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -100,5 +103,31 @@ def test_smoke_negative_checks_assert_the_specific_refusal() -> None:
     smoke = (ROOT / "deploy" / "smoke.sh").read_text(encoding="utf-8")
     assert "alert protocol version" in smoke  # TLS 1.2 refused as a version, not a random error
     assert "certificate required" in smoke  # ingest refuses for lack of a client cert
-    assert "%{http_code}" in smoke and "000" in smoke  # plaintext: no HTTP response at all
+    assert "rc -eq 52" in smoke  # plaintext: connected, no HTTP reply (a closed port is exit 7)
     assert smoke.count("-tls1_3") >= 2  # a positive TLS 1.3 control on both ports
+
+
+def _port_open(port: int) -> bool:
+    import socket
+
+    with socket.socket() as s:
+        s.settimeout(0.5)
+        return s.connect_ex(("127.0.0.1", port)) == 0
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or not all(shutil.which(t) for t in ("bash", "openssl", "curl", "timeout")),
+    reason="needs bash, openssl, curl and timeout",
+)
+def test_smoke_passes_nothing_when_no_service_listens(pki) -> None:
+    """With nothing on 8443/9443 every check must FAIL: a refusal check that passes
+    on a closed port proves nothing (the old plaintext check did)."""
+    if _port_open(8443) or _port_open(9443):
+        pytest.skip("a service is listening on 8443 or 9443")
+    r = subprocess.run(
+        ["bash", "deploy/smoke.sh", str(pki.ca_cert)],
+        cwd=ROOT, env={**os.environ, "ST_SMOKE_NO_SYSTEMD": "1"},
+        capture_output=True, text=True, timeout=120, check=False,
+    )
+    assert "smoke: 0 passed" in r.stdout, r.stdout
+    assert r.returncode != 0
