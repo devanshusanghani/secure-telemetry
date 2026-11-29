@@ -8,6 +8,10 @@
 # afterwards the live demo needs a fresh stack:
 #   bash tools/local_stack.sh reset && bash tools/local_stack.sh up && bash tools/local_stack.sh setup --auto
 set -uo pipefail
+case "${1:-}" in
+  ""|--local) ;;  # always the local stack; --local is accepted for symmetry with demo_env.sh
+  *) sed -n '2,9p' "$0"; exit 2 ;;
+esac
 # shellcheck source=tools/demo_env.sh
 source "$(dirname "$0")/demo_env.sh" --local
 [ "$DEMO_LOCAL" = 1 ] || { echo "rehearsal needs saved credentials: bash tools/local_stack.sh setup --auto" >&2; exit 2; }
@@ -44,7 +48,12 @@ echo "== §3 Owner enrolls and reads"
 OWNER=$(login owner) || exit 1
 CODE=$(enrollment_code)
 expect 204 "owner enrolls with the code" call "$OWNER" POST /assets/A-S01/enroll "{\"code\":\"$CODE\"}"
-[ "$fail" -eq 0 ] || echo "  hint: enrollment is one-time; this stack was probably used already (reset, up, setup --auto)"
+if [ "$fail" -ne 0 ]; then
+  echo "STOP: A-S01 could not be enrolled. Enrollment is one-time, so this stack was most likely"
+  echo "      rehearsed already. Start fresh, then rehearse again:"
+  echo "      bash tools/local_stack.sh reset && bash tools/local_stack.sh up && bash tools/local_stack.sh setup --auto"
+  exit 1
+fi
 expect 403 "the code is single use" call "$OWNER" POST /assets/A-S01/enroll "{\"code\":\"$CODE\"}"
 expect 200 "owner reads the latest values" call "$OWNER" GET "/assets/A-S01/latest?$SIG"
 expect 200 "owner reads the last hour" call "$OWNER" GET "/assets/A-S01/telemetry?signal=engine_speed"

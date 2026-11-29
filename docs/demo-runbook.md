@@ -6,6 +6,10 @@ automatically, so a failed live step can be backed by its test output.
 
 **Before the demo** (deployment per [`deploy/README.md`](../deploy/README.md)):
 
+> **On the laptop (Option A):** there are no systemd units, so skip the `systemctl` lines below.
+> `bash tools/local_stack.sh status` checks the three services, the smoke tests and the replay
+> gateway; `bash tools/local_stack.sh setup --auto` made the five accounts and the enrollment code.
+
 - Services up: `systemctl is-active st-ingest st-api`, and `bash deploy/smoke.sh` shows 9 PASS.
 - The replay gateway runs for `A-S01`: `sudo systemctl start st-gateway@A-S01`. This is
   the S01 excerpt, which has engine data and the MITM frames at SA 0x27.
