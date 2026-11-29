@@ -177,6 +177,7 @@ def create(a: argparse.Namespace) -> None:
             finally:
                 auth.logout(conn, token)
             doc["enrollment_code"] = code
+            _render(a.out, doc)  # saved before the policy write: the code is single use
             _write_policy(a.policy, fp, a.asset)
             print(f"registered {a.asset}")
     finally:
