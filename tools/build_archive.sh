@@ -60,8 +60,9 @@ hits="$(grep -rlaE --exclude-dir=fixtures \
         '^ *\([0-9]+\.[0-9]+\) +[a-z]+[0-9]+ +[0-9A-Fa-f]{3,8}(#| +\[[0-9]\])' "$work")" || rc=$?
 [ "$rc" -eq 1 ] || refuse "raw candump data outside tests/fixtures (or scan error $rc):" "$hits"
 
-# 3. Large files (raw logs) - the committed fixture excerpt is ~326 KB.
-big="$(cd "$work" && find . -type f -size +2M -print)"
+# 3. Large files (raw logs) - the committed fixture excerpt is ~326 KB. The team's
+#    slide decks under documents/ are the one allowed exception.
+big="$(cd "$work" && find . -type f -size +2M ! -path './documents/*.pptx' -print)"
 [ -z "$big" ] || refuse "files over 2 MB (raw data?):" "$big"
 
 # 4. detect-secrets, judged exactly like tools/check.sh: a finding passes only
