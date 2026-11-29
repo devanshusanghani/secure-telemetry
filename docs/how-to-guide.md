@@ -61,7 +61,7 @@ the lab VM or daily-server). On Windows use Git Bash or WSL; paths like
    pytest -q tests/unit                       # fast, about 40 s
    pytest -q tests/pentest tests/acceptance   # the attack and stakeholder scenarios
    ```
-   Expected on the current branch: **351 passed, 6 skipped**. The skips are one Windows-only
+   Expected on the current branch: **361 passed, 6 skipped**. The skips are one Windows-only
    test and the 5 TLA+ tests when `TLA2TOOLS` is not set.
 3. The TLA+ model checks through pytest (good model plus four broken ones):
    ```bash
