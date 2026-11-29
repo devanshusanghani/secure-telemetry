@@ -60,10 +60,39 @@ hits="$(grep -rlaE --exclude-dir=fixtures \
         '^ *\([0-9]+\.[0-9]+\) +[a-z]+[0-9]+ +[0-9A-Fa-f]{3,8}(#| +\[[0-9]\])' "$work")" || rc=$?
 [ "$rc" -eq 1 ] || refuse "raw candump data outside tests/fixtures (or scan error $rc):" "$hits"
 
-# 3. Large files (raw logs) - the committed fixture excerpt is ~326 KB. The team's
-#    slide decks under documents/ are the one allowed exception.
-big="$(cd "$work" && find . -type f -size +2M ! -path './documents/*.pptx' -print)"
+# 3. Large files (raw logs) - the committed fixture excerpt is ~326 KB. The one
+#    exception is the team's slide deck, named exactly, capped at 10 MB, and
+#    opened: a .pptx is a zip, so its members are listed and scanned below.
+DECK='./documents/waydev-secure-telemetry.pptx'
+big="$(cd "$work" && find . -type f -size +2M ! -path "$DECK" -print)"
 [ -z "$big" ] || refuse "files over 2 MB (raw data?):" "$big"
+if [ -f "$work/$DECK" ]; then
+    [ "$(stat -c %s "$work/$DECK")" -le 10485760 ] || refuse "slide deck over 10 MB: $DECK"
+    python3 - "$work/$DECK" <<'PY' || refuse "slide deck content check failed: $DECK"
+import re, sys, zipfile
+ALLOWED = (".xml", ".rels", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".emf", ".wmf")
+MARKERS = re.compile(
+    rb"-----BEGIN ([A-Z0-9 ]+ )?PRIVATE KEY-----|otpauth://(totp|hotp)/|SQLite format 3|"
+    rb"(^|\n)(CLIENT_RANDOM|CLIENT_TRAFFIC_SECRET_0|SERVER_TRAFFIC_SECRET_0) |"
+    rb"\([0-9]+\.[0-9]+\) +[a-z]+[0-9]+ +[0-9A-Fa-f]{3,8}(#| +\[[0-9]\])"
+)
+bad = []
+with zipfile.ZipFile(sys.argv[1]) as deck:
+    for info in deck.infolist():
+        name = info.filename
+        if name.endswith("/"):
+            continue
+        if name.startswith("ppt/embeddings/") or not name.lower().endswith(ALLOWED) \
+                and name != "[Content_Types].xml":
+            bad.append(f"{name}: embedded object or unexpected member type")
+            continue
+        if MARKERS.search(deck.read(name)):
+            bad.append(f"{name}: key, OTP URI, key log, SQLite or candump content")
+for line in bad:
+    print("REFUSED (deck):", line, file=sys.stderr)
+sys.exit(1 if bad else 0)
+PY
+fi
 
 # 4. detect-secrets, judged exactly like tools/check.sh: a finding passes only
 #    if (file, type, hashed_secret) is audited as a false positive IN THE
