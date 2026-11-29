@@ -3,6 +3,7 @@
     python tools/local_accounts.py --db DB --db-key KEY --out DIR create \
         --asset A-S01 --gateway-cert GW.pem --policy access-policy.json
     python tools/local_accounts.py --db DB --db-key KEY --out DIR otp [USER] [--watch]
+    python tools/local_accounts.py ... code USER | password USER | enrollment-code
 
 ``create`` makes the admin and the five demo accounts (owner, service, maker,
 dealer, buyer) with generated passwords, registers the asset with one admin
@@ -13,6 +14,9 @@ login, and writes three owner-only files to DIR:
 - bitwarden-import.csv  Bitwarden's individual-vault CSV, TOTP as otpauth:// URIs
 
 ``otp`` prints each account's current 6-digit code and how long it stays valid.
+``code`` prints one code from a 30 s window the server has not seen for that
+account (waiting up to 30 s), so scripted logins never replay a code;
+``password`` and ``enrollment-code`` print one value each (tools/demo_env.sh).
 
 This deliberately keeps both factors in one place, which is only acceptable for
 the throwaway local stack on 127.0.0.1. Never point it at daily-server.
@@ -186,6 +190,30 @@ def create(a: argparse.Namespace) -> None:
     print(f"wrote {a.out}/credentials.txt, bitwarden-import.csv and credentials.json (0600)")
 
 
+def _account(doc: dict[str, Any], user: str) -> dict[str, Any]:
+    for acc in doc["accounts"]:
+        if acc["username"] == user:
+            found: dict[str, Any] = acc
+            return found
+    die(f"unknown account {user!r}")
+
+
+def fresh_code(a: argparse.Namespace) -> None:
+    acc = _account(_load(a.out), a.user)
+    conn = db.connect(a.db, a.db_key)
+    try:
+        row = conn.execute(
+            "SELECT totp_last_step FROM users WHERE username=?", (a.user,)
+        ).fetchone()
+    finally:
+        conn.close()
+    if row is None:
+        die(f"{a.user} is not in the database")
+    while int(time.time()) // 30 <= int(row[0]):
+        time.sleep(1)
+    print(_totp(acc).now())
+
+
 def otp(a: argparse.Namespace) -> None:
     doc = _load(a.out)
     accounts = [acc for acc in doc["accounts"] if a.user in (None, acc["username"])]
@@ -218,12 +246,24 @@ def main(argv: list[str] | None = None) -> None:
     o = sub.add_parser("otp")
     o.add_argument("user", nargs="?")
     o.add_argument("--watch", action="store_true")
+    sub.add_parser("code").add_argument("user")
+    sub.add_parser("password").add_argument("user")
+    sub.add_parser("enrollment-code")
     a = p.parse_args(argv)
     try:
         if a.cmd == "create":
             create(a)
-        else:
+        elif a.cmd == "otp":
             otp(a)
+        elif a.cmd == "code":
+            fresh_code(a)
+        elif a.cmd == "password":
+            print(_account(_load(a.out), a.user)["password"])
+        else:
+            code = _load(a.out).get("enrollment_code")
+            if not code:
+                die("no enrollment code saved; run: bash tools/local_stack.sh setup --auto")
+            print(code)
     except KeyboardInterrupt:
         pass
 

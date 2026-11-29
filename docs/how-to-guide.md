@@ -89,9 +89,9 @@ A also works as a fallback demo if daily-server is down on the day.
    pytest -q tests/unit                       # fast, about 40 s
    pytest -q tests/pentest tests/acceptance   # the attack and stakeholder scenarios
    ```
-   Expected on the current branch: **384 passed, 1 skipped** with `TLA2TOOLS` set and Java
+   Expected on the current branch: **386 passed, 1 skipped** with `TLA2TOOLS` set and Java
    installed (the skip is a Windows-only test). While the Option A stack is running, one more test
-   skips ("a service is listening on 8443 or 9443"); that is expected. Without them: **379 passed, 6 skipped**; the 5
+   skips ("a service is listening on 8443 or 9443"); that is expected. Without them: **381 passed, 6 skipped**; the 5
    extra skips are the TLA+ tests, and `-rs` says "set TLA2TOOLS ... and install java".
 3. The TLA+ model checks through pytest (good model plus four broken ones):
    ```bash
@@ -202,13 +202,24 @@ which does not apply here), and a health line where `samples` and `uplink sent` 
 
 ### A4. Run the demo locally (12 min)
 
-Follow `docs/demo-runbook.md` from §0, with three changes:
-- In §0 use `CA=$HOME/st-local/ca/ca.pem` (the `API=https://127.0.0.1:9443/v1` line stays the same).
-- Skip the `systemctl` lines in "Before the demo"; `status` (A3) covers them.
-- In §7, instead of `journalctl ...` run `grep 'health=' ~/st-local/logs/gateway-A-S01.log | tail -1`.
+1. Rehearse it unattended first (1 min). It runs every command of `docs/demo-runbook.md` §1–§7 and
+   checks each expected answer:
+   ```bash
+   bash tools/demo_rehearsal.sh       # expect: rehearsal: 24 passed, 0 failed
+   ```
+   It uses up the one-time enrollment, so make a fresh stack before the real run:
+   ```bash
+   bash tools/local_stack.sh reset && bash tools/local_stack.sh up && bash tools/local_stack.sh setup --auto
+   ```
+2. Then run the demo by hand, following `docs/demo-runbook.md` from §0 and starting with
+   ```bash
+   cd /mnt/d/SystemsCyber/secure-telemetry && source tools/demo_env.sh --local
+   ```
+   With `--local`, `login` takes each password and a fresh code from `~/st-local/credentials`, and
+   `enrollment_code` reads the A-S01 code, so nothing is typed. Paste the runbook blocks as they
+   are: they have no placeholders to edit. Skip the `systemctl` lines in "Before the demo";
+   `status` (A3) covers them.
 
-Everything else is the same commands with the same expected answers: owner reads A-S01 after
-enrolling, dealer and maker get 403, transfer to buyer cuts off the old owner, and so on.
 If `latest` comes back with `"samples": []`, the replay is in the excerpt's MITM window (about 30 s
 of every 60 s loop): the attack frames are dropped, so there is no fresh engine data. Wait 20–30 s and
 repeat; `/telemetry` (last hour) always has data. The same applies on daily-server.

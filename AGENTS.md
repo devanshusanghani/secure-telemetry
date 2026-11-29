@@ -64,7 +64,7 @@ secure_telemetry/
 tests/ conftest.py (PKI + db fixtures) unit/ integration/ regression/ acceptance/ pentest/ chaos/ e2e/ conformance/ fixtures/
 models/ TelemetryPolicy.tla/.cfg  results.md  (existing models kept)
 deploy/ pki/  systemd/  deploy.sh  smoke.sh  restricted-ssh.md
-tools/ check.sh  local_stack.sh  build_archive.sh  check_deck.py  trim_fixture.py  pcap_to_sequence.py  render_sysml.sh
+tools/ check.sh  local_stack.sh  local_accounts.py  demo_env.sh  demo_rehearsal.sh  build_archive.sh  check_deck.py  trim_fixture.py  pcap_to_sequence.py  render_sysml.sh
 docs/ how-to-guide.md  ai/ requirements/ architecture/ security/ interfaces/ vv/ sysml/
 evidence/ (generated, redacted)
 ```

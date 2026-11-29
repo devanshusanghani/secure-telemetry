@@ -166,3 +166,30 @@ def test_a_locked_admin_is_a_clear_error(tmp_path: Path, pki) -> None:
     s["cert"] = s_cert
     r = _create(s)
     assert r.returncode != 0 and "Traceback" not in r.stderr and "admin login" in r.stderr
+
+
+def test_code_is_never_one_the_server_already_used(tmp_path: Path, pki) -> None:
+    """`code USER` waits for a 30 s window after the account's last used one, so a scripted
+    login right after another one never replays a code (which would count as a failure)."""
+    s = _stack(tmp_path, pki)
+    assert _create(s).returncode == 0
+    conn = db.connect(s["db"], s["key"])
+    step = int(time.time()) // 30
+    conn.execute("UPDATE users SET totp_last_step = ? WHERE username = 'owner'", (step,))
+    conn.commit()
+    conn.close()
+    start = time.monotonic()
+    r = _run(s, "code", "owner")
+    assert r.returncode == 0, r.stderr
+    creds = json.loads((s["out"] / "credentials.json").read_text(encoding="utf-8"))
+    owner = next(a for a in creds["accounts"] if a["username"] == "owner")
+    assert r.stdout.strip() == pyotp.parse_uri(owner["otpauth"]).at((step + 1) * 30)
+    assert time.monotonic() - start <= 32
+
+
+def test_enrollment_code_is_printed_alone(tmp_path: Path, pki) -> None:
+    s = _stack(tmp_path, pki)
+    assert _create(s).returncode == 0
+    creds = json.loads((s["out"] / "credentials.json").read_text(encoding="utf-8"))
+    r = _run(s, "enrollment-code")
+    assert r.returncode == 0 and r.stdout.strip() == creds["enrollment_code"]
