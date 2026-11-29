@@ -31,6 +31,7 @@ def _stack(tmp_path: Path, pki) -> dict[str, Path]:
     key.chmod(0o600)
     policy = tmp_path / "access-policy.json"
     policy.write_text('{"clients": {}}', encoding="utf-8")
+    (tmp_path / ".st-local").touch()  # the marker tools/local_stack.sh writes on its first run
     return {"db": tmp_path / "telemetry.db", "key": key, "policy": policy,
             "cert": pki.client_cert, "out": tmp_path / "creds"}
 
@@ -124,3 +125,44 @@ def test_otp_for_an_unknown_account_fails(tmp_path: Path, pki, name: str) -> Non
     assert _create(s).returncode == 0
     r = _run(s, "otp", name)
     assert r.returncode != 0 and "unknown account" in r.stderr
+
+
+def test_create_refuses_a_database_outside_a_local_stack_folder(tmp_path: Path, pki) -> None:
+    """Never against daily-server: without local_stack.sh's marker next to the DB, nothing happens."""
+    s = _stack(tmp_path, pki)
+    (tmp_path / ".st-local").unlink()
+    r = _create(s)
+    assert r.returncode != 0 and "local_stack.sh" in r.stderr
+    conn = db.connect(s["db"], s["key"])
+    try:
+        assert conn.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 0
+    finally:
+        conn.close()
+
+
+def test_passwords_survive_a_failure_after_the_accounts_were_made(tmp_path: Path, pki) -> None:
+    """If registration fails, the accounts already created stay usable: their passwords are saved."""
+    s = _stack(tmp_path, pki)
+    good_cert = s["cert"]
+    s["cert"] = tmp_path / "missing.pem"
+    assert _create(s).returncode != 0
+    creds = json.loads((s["out"] / "credentials.json").read_text(encoding="utf-8"))
+    assert {a["username"] for a in creds["accounts"]} == USERS
+    s["cert"] = good_cert
+    r = _create(s)
+    assert r.returncode == 0, r.stderr
+    assert json.loads((s["out"] / "credentials.json").read_text(encoding="utf-8"))["enrollment_code"]
+
+
+def test_a_locked_admin_is_a_clear_error(tmp_path: Path, pki) -> None:
+    s = _stack(tmp_path, pki)
+    s_cert = s["cert"]
+    s["cert"] = tmp_path / "missing.pem"
+    _create(s)  # accounts made, registration not done
+    conn = db.connect(s["db"], s["key"])
+    conn.execute("UPDATE users SET locked_until = 9e12 WHERE username = 'admin'")
+    conn.commit()
+    conn.close()
+    s["cert"] = s_cert
+    r = _create(s)
+    assert r.returncode != 0 and "Traceback" not in r.stderr and "admin login" in r.stderr

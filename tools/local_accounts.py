@@ -84,6 +84,7 @@ def _load(out: Path) -> dict[str, Any]:
 
 def _render(out: Path, doc: dict[str, Any]) -> None:
     out.mkdir(parents=True, exist_ok=True, mode=0o700)
+    os.chmod(out, 0o700)  # also tighten a folder that already existed
     _write(out / "credentials.json", json.dumps(doc, indent=2) + "\n")
 
     rows = [BITWARDEN_HEADER] + [
@@ -123,8 +124,11 @@ def _admin_session(conn: Any, admin: dict[str, Any]) -> tuple[Any, str]:
     while int(time.time()) // 30 <= int(row[0]):
         time.sleep(1)  # the current code was already used: wait for the next one
     now = time.time()
-    mfa = auth.begin_login(conn, "admin", admin["password"], now)
-    token = auth.complete_mfa(conn, mfa, totp.now(), now)
+    try:
+        mfa = auth.begin_login(conn, "admin", admin["password"], now)
+        token = auth.complete_mfa(conn, mfa, totp.now(), now)
+    except auth.AuthError as err:
+        die(f"admin login failed: {err} (locked? wait 15 minutes, or reset)")
     subject = auth.resolve_session(conn, token, now)
     if subject is None:
         die("admin login failed")
@@ -132,6 +136,10 @@ def _admin_session(conn: Any, admin: dict[str, Any]) -> tuple[Any, str]:
 
 
 def create(a: argparse.Namespace) -> None:
+    stack = a.db.resolve().parent
+    if not (stack / ".st-local").is_file() or a.out.resolve().parent != stack:
+        die(f"{a.db} is not in a folder made by tools/local_stack.sh (no .st-local next to it, "
+            "or --out is elsewhere). This tool is for the local test stack only.")
     doc = _load(a.out)
     known = {acc["username"]: acc for acc in doc["accounts"]}
     conn = db.connect(a.db, a.db_key)
@@ -149,10 +157,15 @@ def create(a: argparse.Namespace) -> None:
             known[username] = {"username": username, "org": org, "kind": kind,
                                "password": password, "otpauth": uri}
             print(f"created {username}")
+            doc["accounts"] = [known[u] for u, _, _ in ACCOUNTS if u in known]
+            _render(a.out, doc)  # saved at once: a later failure must not lose this password
         doc["accounts"] = [known[u] for u, _, _ in ACCOUNTS]
         doc["asset"] = a.asset
 
-        der = ssl.PEM_cert_to_DER_cert(a.gateway_cert.read_text(encoding="ascii"))
+        try:
+            der = ssl.PEM_cert_to_DER_cert(a.gateway_cert.read_text(encoding="ascii"))
+        except (OSError, ValueError) as err:
+            die(f"cannot read the gateway certificate {a.gateway_cert}: {err}")
         fp = fingerprint(der)
         policy = _load_policy_for(a.policy, fp, a.asset)
         if fp not in policy["clients"] or not doc.get("enrollment_code"):

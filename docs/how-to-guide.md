@@ -89,9 +89,9 @@ A also works as a fallback demo if daily-server is down on the day.
    pytest -q tests/unit                       # fast, about 40 s
    pytest -q tests/pentest tests/acceptance   # the attack and stakeholder scenarios
    ```
-   Expected on the current branch: **381 passed, 1 skipped** with `TLA2TOOLS` set and Java
+   Expected on the current branch: **384 passed, 1 skipped** with `TLA2TOOLS` set and Java
    installed (the skip is a Windows-only test). While the Option A stack is running, one more test
-   skips ("a service is listening on 8443 or 9443"); that is expected. Without them: **376 passed, 6 skipped**; the 5
+   skips ("a service is listening on 8443 or 9443"); that is expected. Without them: **379 passed, 6 skipped**; the 5
    extra skips are the TLA+ tests, and `-rs` says "set TLA2TOOLS ... and install java".
 3. The TLA+ model checks through pytest (good model plus four broken ones):
    ```bash
