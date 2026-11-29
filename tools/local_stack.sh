@@ -5,6 +5,10 @@
 #
 #   bash tools/local_stack.sh up [--replay FILE] [--speed N] [--max-gap S]   start (PKI on first run)
 #   bash tools/local_stack.sh setup     create admin, register A-S01, create demo users (interactive)
+#   bash tools/local_stack.sh setup --auto   the same with generated passwords, saved to
+#                                       $ST_LOCAL/credentials (Notepad .txt, Bitwarden .csv, .json)
+#   bash tools/local_stack.sh otp [USER] [--watch]   current TOTP codes (after setup --auto)
+#   bash tools/local_stack.sh creds     open credentials.txt in Notepad (WSL) or print its path
 #   bash tools/local_stack.sh status    processes, smoke checks, last gateway health line
 #   bash tools/local_stack.sh restart   restart all three (e.g. after register-asset)
 #   bash tools/local_stack.sh down      stop everything
@@ -27,6 +31,7 @@ GW="$DIR/gateway"
 DB="$DIR/telemetry.db"
 RUN="$DIR/run"
 LOGS="$DIR/logs"
+CREDS="$DIR/credentials"
 
 die() { echo "local_stack: $*" >&2; exit 1; }
 say() { printf '\n==> %s\n' "$*"; }
@@ -152,11 +157,40 @@ up() {
   fi
 }
 
+accounts() { (cd "$ROOT" && "$PY" tools/local_accounts.py --db "$DB" --db-key "$SRV/k_db.bin" --out "$CREDS" "$@"); }
+
+setup_auto() {
+  say "Creating the admin and demo accounts with generated passwords, registering $ASSET"
+  accounts create --asset "$ASSET" --gateway-cert "$GW/gw-$ASSET.pem" --policy "$SRV/access-policy.json"
+  stop ingest; up_again >/dev/null
+  echo "ingest restarted to load the access policy"
+  say "Done. Local test accounts only: passwords and TOTP secrets are stored together."
+  echo "  read them:      bash tools/local_stack.sh creds"
+  echo "  current codes:  bash tools/local_stack.sh otp [owner] [--watch]"
+  echo "  Bitwarden:      import $CREDS/bitwarden-import.csv as 'Bitwarden (csv)'"
+  if command -v wslpath >/dev/null 2>&1; then
+    echo "                  (Windows path: $(wslpath -w "$CREDS/bitwarden-import.csv"))"
+  fi
+}
+
+creds() {
+  [ -f "$CREDS/credentials.txt" ] || die "no credentials yet; run: bash tools/local_stack.sh setup --auto"
+  if command -v notepad.exe >/dev/null 2>&1 && command -v wslpath >/dev/null 2>&1; then
+    notepad.exe "$(wslpath -w "$CREDS/credentials.txt")" &
+    echo "opened $(wslpath -w "$CREDS/credentials.txt") in Notepad"
+  else
+    echo "$CREDS/credentials.txt"
+  fi
+}
+
 setup() {
   { [ -f "$DIR/.pki-complete" ] && running ingest; } || die "run 'bash tools/local_stack.sh up' first"
+  if [ "${1:-}" = "--auto" ]; then setup_auto; return; fi
+  [ -z "${1:-}" ] || die "unknown option $1"
   cat <<EOF
 
 This runs the same CLI commands as Part B2 of the guide, against the local database.
+Passwords must be at least 12 characters. (Or let it pick them: setup --auto)
 Every command after the first asks for the admin password and a TOTP code.
 A code works once: wait for the next 30-second code between commands.
 If a command is refused, run setup again: it skips the steps already done.
@@ -222,10 +256,12 @@ reset() {
 cmd="${1:-}"; shift || true
 case "$cmd" in
   up) up "$@" ;;
-  setup) setup ;;
+  setup) setup "$@" ;;
+  otp) accounts otp "$@" ;;
+  creds) creds ;;
   status) status ;;
   restart) down; up_again ;;
   down) down ;;
   reset) reset ;;
-  *) sed -n '2,15p' "$0"; exit 2 ;;
+  *) sed -n '2,19p' "$0"; exit 2 ;;
 esac

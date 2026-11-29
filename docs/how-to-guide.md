@@ -89,8 +89,9 @@ A also works as a fallback demo if daily-server is down on the day.
    pytest -q tests/unit                       # fast, about 40 s
    pytest -q tests/pentest tests/acceptance   # the attack and stakeholder scenarios
    ```
-   Expected on the current branch: **374 passed, 1 skipped** with `TLA2TOOLS` set and Java
-   installed (the skip is a Windows-only test). Without them: **369 passed, 6 skipped**; the 5
+   Expected on the current branch: **381 passed, 1 skipped** with `TLA2TOOLS` set and Java
+   installed (the skip is a Windows-only test). While the Option A stack is running, one more test
+   skips ("a service is listening on 8443 or 9443"); that is expected. Without them: **376 passed, 6 skipped**; the 5
    extra skips are the TLA+ tests, and `-rs` says "set TLA2TOOLS ... and install java".
 3. The TLA+ model checks through pytest (good model plus four broken ones):
    ```bash
@@ -142,22 +143,53 @@ replaying .../tests/fixtures/s01_excerpt.log at speed 1 (looping)
 Next: bash tools/local_stack.sh setup   (until then the gateway gets 403, which is expected)
 ```
 
-### A2. Create the accounts and register A-S01 (5 min)
+### A2. Create the accounts and register A-S01 (1–5 min)
 
+Pick one of the two ways.
+
+**Quick (recommended for local testing): generated passwords, saved to files**
+```bash
+bash tools/local_stack.sh setup --auto
+```
+It creates `admin`, `owner`, `service`, `maker`, `dealer` and `buyer` with random passwords,
+registers A-S01, restarts ingest, and writes three files to `~/st-local/credentials/` (owner-only):
+
+| File | What it is for |
+| --- | --- |
+| `credentials.txt` | Read in Notepad: every username and password, the A-S01 enrollment code, the TOTP links |
+| `bitwarden-import.csv` | Bitwarden import: one login per account, with its TOTP, in the folder "Secure Telemetry (local)" |
+| `credentials.json` | The source of the other two and of `otp` |
+
+Then:
+```bash
+bash tools/local_stack.sh creds            # opens credentials.txt in Notepad
+bash tools/local_stack.sh otp              # the current 6-digit code for every account
+bash tools/local_stack.sh otp owner        # one account
+bash tools/local_stack.sh otp --watch      # refreshes every second; Ctrl+C to stop
+```
+If a code has fewer than 5 seconds left, wait for the next one. To use Bitwarden instead: in the
+web vault, **Tools → Import data → File format: Bitwarden (csv)**, and pick the file at the Windows
+path `setup --auto` prints (`\\wsl.localhost\Ubuntu\home\<you>\st-local\credentials\bitwarden-import.csv`).
+Bitwarden then shows each account's code too.
+
+These files hold both factors together, so they are only for this throwaway local stack. `setup
+--auto` refuses to touch accounts it did not make, and `reset` deletes the files with everything else.
+For daily-server, keep using your authenticator app and passwords you choose (B2).
+
+**By hand: the same CLI as on daily-server**
 ```bash
 bash tools/local_stack.sh setup
 ```
-It runs the same CLI commands as Part B2, against the local database:
-1. **Admin.** Type a new admin password. Scan the printed `otpauth://` link into your authenticator
-   app and name the entry "ST local admin". The local accounts are separate from the server ones.
+1. **Admin.** Type a new admin password (**at least 12 characters**). Scan the printed `otpauth://`
+   link into your authenticator app and name the entry "ST local admin".
 2. **Register A-S01.** Type the admin password and the current 6-digit code. Write down the
    **enrollment code** it prints; the owner needs it in A4. Ingest restarts to load the new policy.
 3. **Demo accounts** `owner`, `service`, `maker`, `dealer`, `buyer`. Each asks for the admin password
    and a code, then the new user's password. Add each printed link to the app.
 
-**A code works once: wait for the next 30-second code before each command.** A reused or
-mistyped code is refused with `admin login failed` and `setup` stops. Run it again: it skips the
-admin, the registration and the accounts that already exist, and carries on from there.
+**A code works once: wait for the next 30-second code before each command.** A short password, or a
+reused or mistyped code, stops `setup` with a one-line `refused:` or `admin login failed`. Run it
+again: it skips what already exists and carries on.
 
 ### A3. Check it (1 min)
 
