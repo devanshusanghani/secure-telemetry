@@ -3,7 +3,7 @@
 # before deploying to daily-server. Same services, same CLI, same ports as the
 # server, bound to 127.0.0.1; a throwaway CA, keys and database in $ST_LOCAL.
 #
-#   bash tools/local_stack.sh up [--replay FILE] [--speed N]   start (creates PKI on first run)
+#   bash tools/local_stack.sh up [--replay FILE] [--speed N] [--max-gap S]   start (PKI on first run)
 #   bash tools/local_stack.sh setup     create admin, register A-S01, create demo users (interactive)
 #   bash tools/local_stack.sh status    processes, smoke checks, last gateway health line
 #   bash tools/local_stack.sh restart   restart all three (e.g. after register-asset)
@@ -116,18 +116,19 @@ make_pki() {
 }
 
 up() {
-  local replay="$REPLAY_DEFAULT" speed=1
+  local replay="$REPLAY_DEFAULT" speed=1 gap=1
   while [ $# -gt 0 ]; do
     case "$1" in
       --replay) [ $# -ge 2 ] || die "--replay needs a file"; replay="$(realpath -- "$2")"; shift 2 ;;
       --speed) [ $# -ge 2 ] || die "--speed needs a number"; speed="$2"; shift 2 ;;
+      --max-gap) [ $# -ge 2 ] || die "--max-gap needs seconds"; gap="$2"; shift 2 ;;
       *) die "unknown option $1" ;;
     esac
   done
   [ -r "$replay" ] || die "replay file not readable: $replay"
   [ -f "$DIR/.pki-complete" ] || make_pki
   mkdir -p "$RUN" "$LOGS"
-  echo "$replay" >"$RUN/replay.path"; echo "$speed" >"$RUN/replay.speed"
+  echo "$replay" >"$RUN/replay.path"; echo "$speed" >"$RUN/replay.speed"; echo "$gap" >"$RUN/replay.gap"
   if port_busy 8443 && ! running ingest; then die "port 8443 is in use by another program"; fi
   if port_busy 9443 && ! running api; then die "port 9443 is in use by another program"; fi
   say "Starting ingest (127.0.0.1:8443), API (127.0.0.1:9443) and the $ASSET replay gateway"
@@ -139,8 +140,10 @@ up() {
     --tls-certificate "$SRV/server.pem" --tls-private-key "$SRV/server-key.pem" \
     --db "$DB" --db-key "$SRV/k_db.bin" --row-key "$SRV/k_row.bin"
   wait_port 9443 api
-  start "gateway-$ASSET" gateway --asset "$ASSET" --source replay --replay "$replay" --speed "$speed" --loop \
+  start "gateway-$ASSET" gateway --asset "$ASSET" --source replay --replay "$replay" --speed "$speed" --max-gap "$gap" --loop \
     --url https://127.0.0.1:8443/v1/ingest --ca "$CA" --cert "$GW/gw-$ASSET.pem" --key "$GW/gw-$ASSET-key.pem"
+  sleep 1
+  running "gateway-$ASSET" || { tail -n 5 "$LOGS/gateway-$ASSET.log" >&2; die "the gateway exited; log above"; }
   echo "replaying $replay at speed $speed (looping)"
   if ! grep -q '"clients": {}' "$SRV/access-policy.json"; then
     echo "$ASSET is registered; the gateway's batches are accepted."
@@ -170,7 +173,7 @@ EOF
   else
     cli --admin admin register-asset --asset "$ASSET" \
       --gateway-cert "$GW/gw-$ASSET.pem" --policy "$SRV/access-policy.json"
-    stop ingest; up --replay "$(cat "$RUN/replay.path")" --speed "$(cat "$RUN/replay.speed")" >/dev/null
+    stop ingest; up_again >/dev/null
     echo "ingest restarted to load the new access policy"
   fi
   say "3/3 Demo accounts (simulated identities; add each otpauth:// link to the app)"
@@ -198,6 +201,12 @@ status() {
   return "$rc"
 }
 
+up_again() {  # "up" with the replay options of the last "up", so restarts keep them
+  up --replay "$(cat "$RUN/replay.path" 2>/dev/null || echo "$REPLAY_DEFAULT")" \
+    --speed "$(cat "$RUN/replay.speed" 2>/dev/null || echo 1)" \
+    --max-gap "$(cat "$RUN/replay.gap" 2>/dev/null || echo 1)"
+}
+
 down() { stop "gateway-$ASSET"; stop api; stop ingest; }
 
 reset() {
@@ -215,7 +224,7 @@ case "$cmd" in
   up) up "$@" ;;
   setup) setup ;;
   status) status ;;
-  restart) down; up --replay "$(cat "$RUN/replay.path" 2>/dev/null || echo "$REPLAY_DEFAULT")" --speed "$(cat "$RUN/replay.speed" 2>/dev/null || echo 1)" ;;
+  restart) down; up_again ;;
   down) down ;;
   reset) reset ;;
   *) sed -n '2,15p' "$0"; exit 2 ;;
