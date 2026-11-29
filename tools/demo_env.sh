@@ -33,6 +33,9 @@ _acct() {  # _acct password|code USER | enrollment-code  (local mode only)
     --db-key "$ST_LOCAL/server/k_db.bin" --out "$ST_LOCAL/credentials" "$@"
 }
 q() { local v=${1//\\/\\\\}; printf '%s' "${v//\"/\\\"}"; }   # escape for a curl config string
+js() {  # js VALUE: VALUE as a JSON string; read on stdin, so a secret never reaches argv
+  printf '%s' "$1" | python3 -c 'import json,sys; sys.stdout.write(json.dumps(sys.stdin.read()))'
+}
 j() {  # j KEY: print one field of the JSON on stdin, or fail quietly
   python3 -c 'import json,sys
 try:
@@ -50,16 +53,18 @@ _secret() {  # _secret KIND USER: a password or a TOTP code, typed or (local) lo
 }
 login() {  # login USER -> prints a session token; on failure prints the server's answer and fails
   local u=$1 r mt code
-  r=$(post_json /auth/login "{\"username\":\"$u\",\"password\":\"$(_secret password "$u")\"}")
+  r=$(post_json /auth/login "{\"username\":$(js "$u"),\"password\":$(js "$(_secret password "$u")")}")
   mt=$(printf '%s' "$r" | j mfa_token) || { echo "login $u refused: $r" >&2; return 1; }
-  r=$(post_json /auth/mfa "{\"mfa_token\":\"$mt\",\"code\":\"$(_secret code "$u")\"}")
+  r=$(post_json /auth/mfa "{\"mfa_token\":$(js "$mt"),\"code\":$(js "$(_secret code "$u")")}")
   printf '%s' "$r" | j session || { echo "login $u: code refused: $r" >&2; return 1; }
 }
 call() {  # call TOKEN METHOD PATH [JSON] -> prints the body and the status
+  case "${1:-}" in  # an empty, unquoted token shifts METHOD into its place
+    ""|GET|POST|PUT|PATCH|DELETE) echo "call: no session token (did the login fail?)" >&2; return 1 ;;
+  esac
   local t=$1 m=$2 p=$3 d=${4:-}
-  [ -n "$t" ] || { echo "call: no session token (did the login fail?)" >&2; return 1; }
   { printf 'url = "%s"\nrequest = "%s"\nheader = "authorization: Bearer %s"\n' "$API$p" "$m" "$(q "$t")"
-    [ -n "$d" ] && printf 'header = "content-type: application/json"\ndata = "%s"\n' "$(q "$d")"
+    if [ -n "$d" ]; then printf 'header = "content-type: application/json"\ndata = "%s"\n' "$(q "$d")"; fi
   } | curl -s --cacert "$CA" -K - -w '  [HTTP %{http_code}]\n'
 }
 enrollment_code() {  # the A-S01 enrollment code printed by register-asset
@@ -72,7 +77,7 @@ offer() {  # offer TOKEN BUYER: offer A-S01 to BUYER; shows the reply, prints th
   printf '%s' "${r%%  \[HTTP*}" | j transfer_id
 }
 reauth() {  # reauth TOKEN USER: refresh MFA (needed for offer/accept/grant after 5 minutes)
-  call "$1" POST /auth/reauth "{\"code\":\"$(_secret code "$2")\"}"
+  call "$1" POST /auth/reauth "{\"code\":$(js "$(_secret code "$2")")}"
 }
 gateway_health() {  # the A-S01 gateway's last health line (mitm_dropped, samples, ...)
   if [ "$DEMO_LOCAL" != 0 ]; then
