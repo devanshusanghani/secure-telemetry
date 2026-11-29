@@ -105,6 +105,11 @@ def test_rate_limit_429(ingest) -> None:
     assert set(statuses) <= {201, 409, 429}  # 409: a later seq landed first
 
 
+def test_listen_backlog_absorbs_gateway_bursts(ingest) -> None:
+    # socketserver's default backlog is 5; a burst of reconnecting gateways overflows it.
+    assert ingest.server.request_queue_size >= 128
+
+
 def test_unknown_route_404(ingest) -> None:
     status, body = post(ingest, ingest.gateway_ctx, batch(1), path="/telemetry")
     assert status == 404 and json.loads(body) == {"error": "not_found"}
