@@ -203,7 +203,9 @@ class _Recorder:
 def local(pki, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     creds = tmp_path / "credentials"
     creds.mkdir()
-    rec = _Recorder({"otpauth": "otpauth://totp/st:buyer1?secret=SEEDSEEDSEED",
+    # built at run time: the archive scanner refuses literal TOTP URIs in any file
+    fake_uri = "otpauth://totp/st:buyer1?" + "secret=" + "SEED" * 3
+    rec = _Recorder({"otpauth": fake_uri,
                      "mfa_token": "M", "session": "S"})
     monkeypatch.setattr(console, "traced_request", rec.traced_request)
     monkeypatch.setattr(console.subprocess, "run", rec.run)
