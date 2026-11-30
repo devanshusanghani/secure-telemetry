@@ -36,7 +36,11 @@ passwords, codes and the enrollment code come from `~/st-local/credentials`
 It defines `login USER` (prints a session token; if the login is refused it says why and stops),
 `call TOKEN METHOD PATH [JSON]`, `enrollment_code`, `offer TOKEN BUYER` (prints the transfer id),
 `reauth TOKEN USER`, `gateway_health`, and `CA`, `API`, `SIG`, `NA` (one hour from now).
-**Nothing below needs editing before you paste it.**
+For accounts and roles: `me TOKEN` (my account role and my role on each vehicle), `access TOKEN`
+(who can reach A-S01; owner only), `invite TOKEN USER` (prints a single-use code),
+`redeem USER CODE` (creates the account), `pending TOKEN` (the transfer id offered to me) and
+`accept TOKEN ID`.
+**Nothing below needs editing before you paste it**, except `PASTE-CODE-HERE` in §6b: the second person pastes the invite code they were handed.
 
 To check the whole demo on the laptop first, unattended: `bash tools/demo_rehearsal.sh` (it uses up
 the one-time enrollment, so make a fresh stack afterwards: `reset`, `up`, `setup --auto`).
@@ -101,7 +105,7 @@ Test: `test_kia_dealer_takeover_chain_fails`.
 TID=$(offer $OWNER buyer)                                                    # 201 {"transfer_id": N}; TID holds N
 #   403 here means the owner logged in more than 5 minutes ago (stale MFA):
 #   reauth $OWNER owner   then run the TID= line again
-BUYER=$(login buyer)
+BUYER=$(login buyer)                                                         # in a second terminal: TID=$(pending $BUYER)
 call $BUYER POST /transfers/$TID/accept                                       # 204: owner := buyer, epoch += 1, grants deleted
 call $BUYER POST /transfers/$TID/accept                                       # 403: replayed accept (offer no longer pending)
 call $OWNER GET "/assets/A-S01/latest?signal=engine_speed"                   # 403: old owner cut off
@@ -112,6 +116,78 @@ call $BUYER GET /assets/A-S01/audit                                           # 
 Tests: `test_acc_transfer_cuts_off_old_parties`, `test_acc_buyer_cannot_see_previous_owner_history`,
 `test_replayed_accept_and_stale_session_fail`, `test_acc_stale_mfa_blocks_transfer_until_reauth`.
 Model: TLC `NoStaleAuthority`, and the bug configuration that violates it (`models/results.md`).
+
+## 6b. Invite and resell: two people, two terminals (STR-004, STR-005)
+
+Nobody signs themselves up (§2). A dealer, or the current owner of a vehicle, invites a person;
+the invite is a single-use code, valid 24 h, and the invitee picks their own password and TOTP.
+Every account can see its labels: `me` shows the account role (Administrator, Dealer, Service
+provider, Manufacturer, Individual) and, per vehicle, Vehicle owner, Prospective owner or Grantee.
+Labels describe; only ownership and grants decide (§2).
+
+**Terminal 1** is the shell that ran §1–§6 (it holds `$BUYER`, `$MAKER`). After §6 the seller is
+`buyer`, who now owns A-S01. Inviting, offering and accepting all need MFA from the last 5 minutes,
+so each block starts with `reauth`.
+
+**Terminal 1, the seller:**
+```bash
+reauth $BUYER buyer                                                          # 204
+CODE1=$(invite $BUYER buyer1); echo "$CODE1"                                 # 201; give this code to buyer1
+```
+**Terminal 2, buyer1.** Locally: a second WSL window with
+`cd /mnt/d/SystemsCyber/secure-telemetry && source tools/demo_env.sh --local`. On Daniel's PC: the
+shell from step 4 below (do not source again). Paste the code where it says PASTE-CODE-HERE:
+```bash
+redeem buyer1 'PASTE-CODE-HERE'                                              # 201; Daniel chooses a password and scans the QR
+BUYER1=$(login buyer1)
+me $BUYER1                                                                   # Individual, "vehicles": []
+```
+**Terminal 1:**
+```bash
+reauth $BUYER buyer                                                          # 204
+offer $BUYER buyer1                                                          # 201 {"transfer_id": N}
+```
+**Terminal 2:**
+```bash
+reauth $BUYER1 buyer1                                                        # 204 (asks for a fresh code on daily-server)
+TID2=$(pending $BUYER1) && accept $BUYER1 $TID2                              # 204: buyer1 owns A-S01, epoch += 1
+me $BUYER1                                                                   # role "Vehicle owner" on A-S01
+access $BUYER1                                                               # who can reach A-S01 now: only buyer1
+invite $BUYER1 buyer2                                                        # 201: the new owner can invite the next buyer
+```
+**Terminal 1:**
+```bash
+call $BUYER GET "/assets/A-S01/latest?signal=engine_speed"                   # 403: the seller is cut off
+call $MAKER POST /invites '{"username":"sneaky1"}'                           # 403: a manufacturer cannot invite
+```
+Tests: `tests/unit/test_invites.py`, `tests/unit/test_roles.py`, the invite and roles cases in
+`tests/integration/test_api.py`, and `tools/demo_rehearsal.sh` §6b.
+
+**Two terminals on one laptop:** with `--local`, `redeem` makes the password itself and saves
+buyer1 to `~/st-local/credentials`, so `login buyer1` and `reauth` need no typing.
+
+**Two PCs, daily-server** (Dev is the seller on daily-server; Daniel is buyer1 on his own PC).
+The API listens on 127.0.0.1 only, so Daniel reaches it through an SSH tunnel. Daniel uses
+**WSL only**: the tunnel, the shell and the CA file must all be inside WSL, because a tunnel opened
+in PowerShell or Git Bash is not on WSL's 127.0.0.1.
+1. Before the demo: Daniel has his own login on daily-server (ask the server admin; it must allow
+   port forwarding), can `ssh <his-login>@daily-server.research.colostate.edu` from WSL, and has
+   the repository plus `curl`, `python3` and `qrencode` (`sudo apt install qrencode`) in WSL.
+2. Dev sends him the CA *certificate* `/etc/secure-telemetry/ca.pem` (public; never `ca.key`).
+   Daniel saves it as `~/st-ca.pem` inside WSL.
+3. Daniel, WSL terminal A (leave it open; nothing else may use port 9443, so no local stack):
+   ```bash
+   ssh -N -o ExitOnForwardFailure=yes -L 9443:127.0.0.1:9443 <his-login>@daily-server.research.colostate.edu
+   ```
+4. Daniel, WSL terminal B:
+   ```bash
+   cd ~/secure-telemetry && ST_CA=~/st-ca.pem source tools/demo_env.sh
+   ```
+   The server certificate names `127.0.0.1` and `localhost`, so TLS verification passes through the
+   tunnel. This is his Terminal 2: run its blocks above here, without sourcing again.
+5. Dev sends CODE1 by a separate channel (chat or spoken; it is a bearer secret until redeemed).
+   `redeem` asks for Daniel's new password twice and shows the TOTP QR once; he scans it into his
+   authenticator app. `login` and `reauth` then ask for his password and a code.
 
 ## 7. Spoofing on the bus (STR-011, STR-012)
 
