@@ -2,7 +2,8 @@
 
 Step-by-step, in the order you do them. Each part says how long it takes and
 what you should see when it worked. For features, who can do what, every command and
-questions and answers see [`user-guide.md`](user-guide.md); every abbreviation is in
+questions and answers see [`user-guide.md`](user-guide.md); each demo scenario in the browser
+and in the terminal is in [`demo-scenarios.md`](demo-scenarios.md); every abbreviation is in
 [`glossary.md`](glossary.md).
 
 **On Windows, everything runs in WSL (Ubuntu).** Native Windows does not work:

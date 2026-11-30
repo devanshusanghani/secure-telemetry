@@ -3,8 +3,9 @@
 One place for **what the system does, who can do what, every command, and how to do each
 task**. The step-by-step install and deployment walk-through is
 [`how-to-guide.md`](how-to-guide.md); the live demo script is
-[`demo-runbook.md`](demo-runbook.md); every short name and abbreviation is explained in
-[`glossary.md`](glossary.md).
+[`demo-runbook.md`](demo-runbook.md); every demo scenario done both in the browser and in the
+terminal is [`demo-scenarios.md`](demo-scenarios.md); every short name and abbreviation is
+explained in [`glossary.md`](glossary.md).
 
 Contents: [1 What it is](#1-what-it-is) · [2 Features](#2-features) ·
 [3 Accounts and roles](#3-accounts-and-roles) · [4 Quick start on the laptop](#4-quick-start-on-the-laptop) ·
@@ -288,8 +289,8 @@ works once; afterwards the vehicle has an owner and nobody can enroll it again.
 
 **Share signals with a service shop. (MFA)**
 `call $OWNER POST /assets/A-S01/grants "{\"grantee\":\"service\",\"signals\":[\"coolant_temp\",\"oil_pressure\",\"engine_speed\"],\"modes\":[\"stored\",\"live\"],\"not_after\":$NA}"`
-→ 201 with a grant `id`. Revoke (MFA) with that id, for example
-`call $OWNER DELETE /assets/A-S01/grants/1` (1 is the `id` from the grant reply).
+→ 201 `{"grant_id": N}`. Revoke (MFA) with that number, for example
+`call $OWNER DELETE /assets/A-S01/grants/1` (1 is the `grant_id` from the reply).
 
 **Sell the vehicle. (MFA, both sides)** Seller: `offer $OWNER buyer` → 201. Buyer (any
 terminal): `TID=$(pending $BUYER) && accept $BUYER $TID` → 204. The seller and every
