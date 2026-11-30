@@ -140,12 +140,15 @@ function showInviteHandoff(panel, other, secret) {
   }
   note.textContent = `hand this code to ${other}: ${secret}`;
 
+  // ready the other panel for the invitee: Redeem there needs only one press
   for (const candidate of document.querySelectorAll(".person[data-panel]")) {
-    if (candidate !== panel && inputValue(candidate, "user") === other) {
-      const code = candidate.querySelector('[name="code"]');
-      if (code) code.value = secret;
-      break;
+    if (candidate === panel) continue;
+    for (const [name, value] of [["code", secret], ["other", other]]) {
+      const field = candidate.querySelector(`[name="${name}"]`);
+      if (field) field.value = value;
     }
+    setStatus(candidate, `invite for ${other} is ready: press "Redeem code as other user"`);
+    break;
   }
 }
 
@@ -181,12 +184,32 @@ document.addEventListener("click", async (event) => {
     }
 
     const args = actionArgs(panel, action);
+    const hint = {
+      redeem: (!args.other && "type the new account's user name in other user first")
+        || (!args.code && "put the invite code in the code field (Invite fills it in the other panel)"),
+      accept: args.tid === "" && 'no transfer id yet: press "Find my offer" first',
+      offer: !args.other && "type the buyer in other user first",
+      invite: !args.other && "type the new person's user name in other user first",
+    }[action];
+    if (hint) { setStatus(panel, hint); return; }
     const step = await post("/c/do", { user, action, args });
     if (step.detail) { setStatus(panel, `refused: ${detailText(step.detail)}`); return; }
     renderStep(panel, step, action);
-    if (action === "pending" && step.transfer_id != null) {
+    if (action === "pending") {
       const tid = panel.querySelector('[name="tid"]');
-      if (tid) tid.value = String(step.transfer_id);
+      if (tid) tid.value = step.transfer_id != null ? String(step.transfer_id) : "";
+      if (step.transfer_id == null) {
+        setStatus(panel, `no offer for ${user} yet: the owner must press "Offer to other user" first`);
+        return;
+      }
+    }
+    if (action === "redeem" && step.status === 201 && step.note) {
+      const userField = panel.querySelector('[name="user"]');
+      if (userField) userField.value = args.other;  // the new account: press Log in next
+      for (const name of ["code", "other"]) {
+        const field = panel.querySelector(`[name="${name}"]`);
+        if (field) field.value = "";
+      }
     }
     if (action === "invite" && step.secret_for_handoff) {
       showInviteHandoff(panel, args.other, String(step.secret_for_handoff));
