@@ -55,6 +55,8 @@ secure_telemetry/
   pdp.py          decide()
   auth.py         argon2, TOTP, sessions
   ownership.py    enroll/grant/revoke/offer/cancel/accept + audit
+  invites.py      single-use invite codes (dealer or vehicle owner invites; invitee sets password + TOTP)
+  roles.py        read-only role labels for /v1/me and /v1/assets/{id}/access (labels never authorize)
   device_ownership.py  ownership_storage.py   device-held ownership design study (WBS 1.6) — tested, NOT deployed; ownership.py is the authority
   ingest_server.py  hardened stdlib mTLS server   [replaces server.py]
   api.py  api_main.py   FastAPI app + uvicorn TLS runner
@@ -64,8 +66,8 @@ secure_telemetry/
 tests/ conftest.py (PKI + db fixtures) unit/ integration/ regression/ acceptance/ pentest/ chaos/ e2e/ conformance/ fixtures/
 models/ TelemetryPolicy.tla/.cfg  results.md  (existing models kept)
 deploy/ pki/  systemd/  deploy.sh  smoke.sh  restricted-ssh.md
-tools/ check.sh  local_stack.sh  local_accounts.py  demo_env.sh  demo_rehearsal.sh  build_archive.sh  check_deck.py  trim_fixture.py  pcap_to_sequence.py  render_sysml.sh
-docs/ how-to-guide.md  ai/ requirements/ architecture/ security/ interfaces/ vv/ sysml/
+tools/ check.sh  local_stack.sh  local_accounts.py  demo_env.sh  demo_rehearsal.sh  demo_console/ (local-only browser console, TLS handshake view)  build_archive.sh  check_deck.py  trim_fixture.py  pcap_to_sequence.py  render_sysml.sh
+docs/ how-to-guide.md  user-guide.md  demo-scenarios.md  glossary.md  demo-runbook.md  ai/ requirements/ architecture/ security/ interfaces/ vv/ sysml/
 evidence/ (generated, redacted)
 ```
 

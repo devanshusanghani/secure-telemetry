@@ -25,7 +25,9 @@ from secure_telemetry.model import (
 _ALLOWED_BY_KIND: dict[str, frozenset[Action]] = {
     "admin": frozenset({Action.ADMIN}),
     "gateway": frozenset({Action.INGEST}),
-    "person": frozenset(Action) - {Action.INGEST, Action.ADMIN},
+    # invites are decided in invites.py, never by decide()
+    "person": frozenset(Action)
+    - {Action.INGEST, Action.ADMIN, Action.INVITE, Action.REDEEM_INVITE},
 }
 _OWNER_ONLY = frozenset(
     {Action.GRANT, Action.REVOKE, Action.OFFER, Action.CANCEL, Action.READ_AUDIT}

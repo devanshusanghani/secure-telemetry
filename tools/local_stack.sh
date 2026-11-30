@@ -11,6 +11,7 @@
 #   bash tools/local_stack.sh creds     open credentials.txt in Notepad (WSL) or print its path
 #   bash tools/local_stack.sh status    processes, smoke checks, last gateway health line
 #   bash tools/local_stack.sh restart   restart all three (e.g. after register-asset)
+#   bash tools/local_stack.sh console [--port N]   browser demo console on 127.0.0.1:8088
 #   bash tools/local_stack.sh down      stop everything
 #   bash tools/local_stack.sh reset     stop and delete $ST_LOCAL (asks first)
 #
@@ -243,6 +244,15 @@ up_again() {  # "up" with the replay options of the last "up", so restarts keep 
 
 down() { stop "gateway-$ASSET"; stop api; stop ingest; }
 
+console() {
+  [ -f "$CA" ] || die "no local stack yet; run: bash tools/local_stack.sh up"
+  local creds=()
+  # with setup --auto credentials the console fills in passwords and codes itself
+  [ -f "$CREDS/credentials.json" ] && creds=(--creds "$CREDS")
+  echo "Ctrl-C stops the console; the stack keeps running"
+  cd "$ROOT" && exec "$PY" tools/demo_console/app.py --ca "$CA" ${creds[@]+"${creds[@]}"} "$@"
+}
+
 reset() {
   down
   [ -d "$DIR" ] || return 0
@@ -261,7 +271,8 @@ case "$cmd" in
   creds) creds ;;
   status) status ;;
   restart) down; up_again ;;
+  console) console "$@" ;;
   down) down ;;
   reset) reset ;;
-  *) sed -n '2,19p' "$0"; exit 2 ;;
+  *) sed -n '2,20p' "$0"; exit 2 ;;
 esac

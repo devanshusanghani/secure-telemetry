@@ -1,5 +1,8 @@
 # Secure Telemetry Glossary
 
+Short agent-facing list. The full glossary for people, with every abbreviation and short
+name used in the project, is [`docs/glossary.md`](../glossary.md).
+
 - **PGN (Parameter Group Number):** J1939 message-group identifier derived from the 29-bit CAN identifier. It identifies the message layout and group of parameters, not a cryptographic identity.
 - **SPN (Suspect Parameter Number):** Standard identifier for one J1939 parameter, including its byte position, scaling, offset, unit, and validity encoding.
 - **SA (Source Address):** Eight-bit J1939 address of the transmitting node. It is used to filter expected signal sources but must never be trusted as identity. SA 0x27 is always dropped in this system.

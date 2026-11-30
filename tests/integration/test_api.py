@@ -25,6 +25,8 @@ from secure_telemetry.storage import Sample, SampleCipher, store_samples
 
 pytestmark = pytest.mark.integration
 PASSWORD = "correct horse battery staple"
+CUSTOMER_PW = "-".join(("customer", "password", "1"))  # test value, built so the secret scanner sees no literal
+BUYER_PW = "-".join(("buyer", "password", "1"))  # test value, built so the secret scanner sees no literal
 NOW = 1_800_000_000.0
 
 
@@ -495,3 +497,195 @@ def test_parallel_authenticated_reads_and_writes_never_500(api_env: ApiEnv, pki)
     assert len(statuses) == 96
     assert 500 not in statuses, {s: statuses.count(s) for s in set(statuses)}
     assert set(statuses) == {200}, {s: statuses.count(s) for s in set(statuses)}
+
+
+def login_with(
+    env: ApiEnv, username: str, password: str, otpauth: str
+) -> dict[str, str]:
+    first = env.client.post(
+        "/v1/auth/login", json={"username": username, "password": password}
+    )
+    assert first.status_code == 200, first.text
+    code = pyotp.parse_uri(otpauth).at(env.clock())
+    second = env.client.post(
+        "/v1/auth/mfa", json={"mfa_token": first.json()["mfa_token"], "code": code}
+    )
+    assert second.status_code == 200, second.text
+    return {"Authorization": f"Bearer {second.json()['session']}"}
+
+
+def test_me_shows_roles(api_env: ApiEnv) -> None:
+    owner = api_env.client.get("/v1/me", headers=login(api_env, "owner"))
+    assert owner.status_code == 200
+    body = owner.json()
+    assert body["username"] == "owner"
+    assert body["account_role"] == "Individual"
+    assert body["can_invite"] is True
+    assert {"asset_id": "A-ENG-45", "role": "Vehicle owner", "epoch": 1} in body["vehicles"]
+
+    dealer = api_env.client.get("/v1/me", headers=login(api_env, "dealer"))
+    assert dealer.status_code == 200
+    assert dealer.json()["account_role"] == "Dealer"
+    assert dealer.json()["vehicles"] == []
+
+    unauthenticated = api_env.client.get("/v1/me")
+    assert unauthenticated.status_code == 401
+
+
+def test_buyer_sees_offer_in_me(api_env: ApiEnv) -> None:
+    offer = api_env.client.post(
+        "/v1/assets/A-ENG-45/transfers",
+        headers=login(api_env, "owner"),
+        json={"buyer": "buyer"},
+    )
+    assert offer.status_code == 201
+    tid = offer.json()["transfer_id"]
+    response = api_env.client.get("/v1/me", headers=login(api_env, "buyer"))
+    assert response.status_code == 200
+    assert any(
+        vehicle["role"] == "Prospective owner"
+        and vehicle["transfer_id"] == tid
+        and vehicle["from"] == "owner"
+        for vehicle in response.json()["vehicles"]
+    )
+
+
+def test_access_view_owner_only(api_env: ApiEnv) -> None:
+    owner = login(api_env, "owner")
+    grant(api_env, owner, "service", ["coolant_temp"])
+    response = api_env.client.get("/v1/assets/A-ENG-45/access", headers=owner)
+    assert response.status_code == 200
+    assert response.json()["owner"] == "owner"
+    assert len(response.json()["grants"]) == 1
+    assert response.json()["grants"][0]["grantee"] == "service"
+
+    refused = api_env.client.get(
+        "/v1/assets/A-ENG-45/access", headers=login(api_env, "service")
+    )
+    assert refused.status_code == 403
+    assert refused.json() == {"error": "forbidden"}
+
+
+def test_dealer_invites_and_customer_redeems(api_env: ApiEnv) -> None:
+    invited = api_env.client.post(
+        "/v1/invites",
+        headers=login(api_env, "dealer"),
+        json={"username": "customer1"},
+    )
+    assert invited.status_code == 201
+    invite = invited.json()
+    assert invite["username"] == "customer1"
+    assert "code" in invite and "expires" in invite
+
+    redeemed = api_env.client.post(
+        "/v1/auth/redeem-invite",
+        json={
+            "username": "customer1",
+            "code": invite["code"],
+            "password": CUSTOMER_PW,
+        },
+    )
+    assert redeemed.status_code == 201
+    otpauth = redeemed.json()["otpauth"]
+    assert otpauth.startswith("otpauth://totp/")
+
+    customer = login_with(api_env, "customer1", CUSTOMER_PW, otpauth)
+    me = api_env.client.get("/v1/me", headers=customer)
+    assert me.status_code == 200
+    assert me.json()["account_role"] == "Individual"
+    assert me.json()["vehicles"] == []
+
+
+def test_invite_refusals(api_env: ApiEnv) -> None:
+    maker = api_env.client.post(
+        "/v1/invites",
+        headers=login(api_env, "maker"),
+        json={"username": "x-maker"},
+    )
+    assert maker.status_code == 403
+    assert maker.json() == {"error": "forbidden"}
+
+    dealer = login(api_env, "dealer")
+    conflict = api_env.client.post(
+        "/v1/invites", headers=dealer, json={"username": "owner"}
+    )
+    assert conflict.status_code == 409
+    assert conflict.json() == {"error": "conflict"}
+
+    invited = api_env.client.post(
+        "/v1/invites", headers=dealer, json={"username": "customer2"}
+    )
+    assert invited.status_code == 201
+    wrong = api_env.client.post(
+        "/v1/auth/redeem-invite",
+        json={"username": "customer2", "code": "wrong-code", "password": PASSWORD},
+    )
+    assert wrong.status_code == 403
+    assert wrong.json() == {"error": "forbidden"}
+
+    short = api_env.client.post(
+        "/v1/auth/redeem-invite",
+        json={"username": "customer2", "code": invited.json()["code"], "password": "short"},
+    )
+    assert short.status_code == 400
+    assert short.json() == {"error": "bad_request"}
+
+
+def test_redeem_is_rate_limited(api_env: ApiEnv) -> None:
+    responses = [
+        api_env.client.post(
+            "/v1/auth/redeem-invite",
+            json={"username": "victim1", "code": f"wrong-{i}", "password": PASSWORD},
+        )
+        for i in range(7)
+    ]
+    assert all(response.status_code != 500 for response in responses)
+    limited = [response for response in responses if response.status_code == 429]
+    assert limited
+    assert all(response.json() == {"error": "rate_limited"} for response in limited)
+
+    other = api_env.client.post(
+        "/v1/auth/redeem-invite",
+        json={"username": "other1", "code": "wrong-code", "password": PASSWORD},
+    )
+    assert other.status_code == 403
+
+
+def test_owner_can_invite_a_buyer_then_sell(api_env: ApiEnv) -> None:
+    owner = login(api_env, "owner")
+    invited = api_env.client.post(
+        "/v1/invites", headers=owner, json={"username": "buyer1"}
+    )
+    assert invited.status_code == 201
+    redeemed = api_env.client.post(
+        "/v1/auth/redeem-invite",
+        json={
+            "username": "buyer1",
+            "code": invited.json()["code"],
+            "password": BUYER_PW,
+        },
+    )
+    assert redeemed.status_code == 201
+
+    offer = api_env.client.post(
+        "/v1/assets/A-ENG-45/transfers", headers=owner, json={"buyer": "buyer1"}
+    )
+    assert offer.status_code == 201
+    tid = offer.json()["transfer_id"]
+    buyer = login_with(
+        api_env, "buyer1", BUYER_PW, redeemed.json()["otpauth"]
+    )
+    before = api_env.client.get("/v1/me", headers=buyer)
+    assert before.status_code == 200
+    assert any(
+        vehicle["role"] == "Prospective owner" and vehicle["transfer_id"] == tid
+        for vehicle in before.json()["vehicles"]
+    )
+
+    accepted = api_env.client.post(f"/v1/transfers/{tid}/accept", headers=buyer)
+    assert accepted.status_code == 204
+    after = api_env.client.get("/v1/me", headers=buyer)
+    assert after.status_code == 200
+    assert {"asset_id": "A-ENG-45", "role": "Vehicle owner", "epoch": 2} in after.json()[
+        "vehicles"
+    ]

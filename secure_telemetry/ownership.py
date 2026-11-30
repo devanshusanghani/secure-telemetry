@@ -60,6 +60,8 @@ def _audit(
     allowed: bool,
     reason: str,
     now: float,
+    *,
+    commit: bool = True,
 ) -> None:
     conn.execute(
         "INSERT INTO audit(ts, actor, action, asset_id, outcome, reason) VALUES (?,?,?,?,?,?)",
@@ -72,7 +74,8 @@ def _audit(
             reason,
         ),
     )
-    conn.commit()
+    if commit:
+        conn.commit()
 
 
 def record_audit(

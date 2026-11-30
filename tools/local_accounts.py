@@ -4,6 +4,7 @@
         --asset A-S01 --gateway-cert GW.pem --policy access-policy.json
     python tools/local_accounts.py --db DB --db-key KEY --out DIR otp [USER] [--watch]
     python tools/local_accounts.py ... code USER | password USER | enrollment-code
+    python tools/local_accounts.py ... add USER    # one JSON object on stdin
 
 ``create`` makes the admin and the five demo accounts (owner, service, maker,
 dealer, buyer) with generated passwords, registers the asset with one admin
@@ -13,6 +14,9 @@ login, and writes three owner-only files to DIR:
 - credentials.txt       the same for reading in Notepad (CRLF line endings)
 - bitwarden-import.csv  Bitwarden's individual-vault CSV, TOTP as otpauth:// URIs
 
+``add`` appends one more person account, reading one JSON object on stdin
+(``{"password": ..., "otpauth": ..., "org": ...}`` -- never argv, so the
+secrets stay out of the process list) and refusing a user that already exists.
 ``otp`` prints each account's current 6-digit code and how long it stays valid.
 ``code`` prints one code from a 30 s window the server has not seen for that
 account (waiting up to 30 s), so scripted logins never replay a code;
@@ -190,6 +194,34 @@ def create(a: argparse.Namespace) -> None:
     print(f"wrote {a.out}/credentials.txt, bitwarden-import.csv and credentials.json (0600)")
 
 
+def add(a: argparse.Namespace) -> None:
+    stack = a.db.resolve().parent
+    if not (stack / ".st-local").is_file() or a.out.resolve().parent != stack:
+        die(f"{a.db} is not in a folder made by tools/local_stack.sh (no .st-local next to it, "
+            "or --out is elsewhere). This tool is for the local test stack only.")
+    try:
+        data = json.loads(sys.stdin.read())
+    except json.JSONDecodeError as err:
+        die(f"stdin is not one JSON object: {err}")
+    fields = ("password", "otpauth", "org")
+    if not isinstance(data, dict) or not all(
+        isinstance(data.get(f), str) and data[f] for f in fields
+    ):
+        die('stdin must be one JSON object with non-empty strings "password", "otpauth", "org"')
+    doc = _load(a.out)
+    if any(acc["username"] == a.user for acc in doc["accounts"]):
+        die(f"{a.user} is already in {a.out}/credentials.json")
+    account = {"username": a.user, "org": data["org"], "kind": "person",
+               "password": data["password"], "otpauth": data["otpauth"]}
+    try:
+        _totp(account)
+    except ValueError as err:  # pyotp rejects anything that is not an otpauth:// TOTP link
+        die(f"{a.user}: not a TOTP link ({err})")
+    doc["accounts"].append(account)
+    _render(a.out, doc)
+    print(f"added {a.user}")
+
+
 def _account(doc: dict[str, Any], user: str) -> dict[str, Any]:
     for acc in doc["accounts"]:
         if acc["username"] == user:
@@ -248,6 +280,7 @@ def main(argv: list[str] | None = None) -> None:
     o.add_argument("--watch", action="store_true")
     sub.add_parser("code").add_argument("user")
     sub.add_parser("password").add_argument("user")
+    sub.add_parser("add").add_argument("user")
     sub.add_parser("enrollment-code")
     a = p.parse_args(argv)
     try:
@@ -259,6 +292,8 @@ def main(argv: list[str] | None = None) -> None:
             fresh_code(a)
         elif a.cmd == "password":
             print(_account(_load(a.out), a.user)["password"])
+        elif a.cmd == "add":
+            add(a)
         else:
             code = _load(a.out).get("enrollment_code")
             if not code:
