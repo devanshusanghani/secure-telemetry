@@ -124,7 +124,7 @@ def test_session_token_never_reaches_the_browser(pki, monkeypatch) -> None:
     client = TestClient(app, base_url="http://127.0.0.1:8088")
     response = client.post(
         "/c/login",
-        json={"user": "owner", "password": "pw-long-enough-1", "code": "123456"},
+        json={"user": "owner", "password": FAKE_PW, "code": "123456"},
         headers=TOKEN_HEADERS,
     )
     assert response.status_code == 200

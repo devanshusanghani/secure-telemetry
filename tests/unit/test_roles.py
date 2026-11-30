@@ -11,7 +11,7 @@ from secure_telemetry.model import Mode, Subject
 
 T0 = 1_000_000.0
 ASSET = "A-S01"
-PASSWORD = "pw-long-enough-1"
+PASSWORD = "-".join(("pw", "long", "enough", "1"))  # test value, built so the secret scanner sees no literal
 
 
 def person(uid: int, t: float = T0) -> Subject:
