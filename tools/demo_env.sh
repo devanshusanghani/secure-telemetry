@@ -3,16 +3,26 @@
 #   source tools/demo_env.sh           # daily-server: you type passwords, TOTP codes, the enrollment code
 #   source tools/demo_env.sh --local   # laptop (Option A): read from ~/st-local/credentials,
 #                                      # made by "bash tools/local_stack.sh setup --auto"
+#                                      # Daniel on his own PC: ssh -N -L 9443:127.0.0.1:9443
+#                                      # daily-server, then ST_CA=~/st-ca.pem source tools/demo_env.sh
 #
 # Passwords, codes and tokens live only in shell variables and reach curl on
 # stdin (-K -), never on a command line another user could see with ps.
 # Functions: login USER, call TOKEN METHOD PATH [JSON], enrollment_code,
-# offer TOKEN BUYER (prints the transfer id), reauth TOKEN USER, gateway_health.
+# offer TOKEN BUYER (prints the transfer id), reauth TOKEN USER, gateway_health,
+# me TOKEN, access TOKEN [ASSET], invite TOKEN USER (prints the single-use code),
+# redeem USER CODE (create the account), pending TOKEN (the transfer id offered to me),
+# accept TOKEN ID.
 
 _demo_repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DEMO_LOCAL=0
 CA=/etc/secure-telemetry/ca.pem
 if [ "${1:-}" = "--local" ]; then
+  # --local keeps both factors in a file: it must only ever talk to the local stack
+  if [ -n "${ST_API:-}" ] || [ -n "${ST_CA:-}" ]; then
+    echo "demo_env: --local is for the local stack only; unset ST_API and ST_CA first" >&2
+    return 1 2>/dev/null || exit 1
+  fi
   DEMO_LOCAL=1
   ST_LOCAL="${ST_LOCAL:-$HOME/st-local}"
   CA="$ST_LOCAL/ca/ca.pem"
@@ -24,7 +34,8 @@ if [ "${1:-}" = "--local" ]; then
     DEMO_LOCAL=2
   fi
 fi
-API=https://127.0.0.1:9443/v1
+API=${ST_API:-https://127.0.0.1:9443/v1}
+if [ -n "${ST_CA:-}" ]; then CA=$ST_CA; fi
 SIG='signal=engine_speed&signal=coolant_temp&signal=oil_pressure&signal=vehicle_speed&signal=fuel_level'
 NA=$(python3 -c 'import time; print(int(time.time()) + 3600)')  # grants valid for one hour
 
@@ -79,6 +90,47 @@ offer() {  # offer TOKEN BUYER: offer A-S01 to BUYER; shows the reply, prints th
   local r; r=$(call "$1" POST /assets/A-S01/transfers "{\"buyer\":$(js "$2")}")
   echo "$r" >&2
   printf '%s' "${r%%  \[HTTP*}" | j transfer_id
+}
+me() {  # me TOKEN: this account (username, role, vehicles, ...)
+  call "$1" GET /me
+}
+access() {  # access TOKEN [ASSET]: my access to ASSET (default A-S01)
+  call "$1" GET "/assets/${2:-A-S01}/access"
+}
+invite() {  # invite TOKEN USER: shows the reply, prints the single-use code
+  local r; r=$(call "$1" POST /invites "{\"username\":$(js "$2")}")
+  echo "$r" >&2
+  printf '%s' "${r%%  \[HTTP*}" | j code
+}
+redeem() {  # redeem USER CODE: create the account; you choose the password
+  local u=$1 c=$2 pw pw2 r uri
+  if [ "$DEMO_LOCAL" = 1 ]; then
+    pw=$("$_demo_py" -c 'import secrets; print(secrets.token_urlsafe(18))')
+  else
+    read -rsp "new password for $u (12+ chars): " pw; echo >&2
+    read -rsp "repeat it: " pw2; echo >&2
+    [ "$pw" = "$pw2" ] || { echo "redeem: passwords differ" >&2; return 1; }
+  fi
+  r=$(post_json /auth/redeem-invite "{\"username\":$(js "$u"),\"code\":$(js "$c"),\"password\":$(js "$pw")}")
+  uri=$(printf '%s' "$r" | j otpauth) || { echo "redeem $u refused: $r" >&2; return 1; }
+  if [ "$DEMO_LOCAL" = 1 ]; then
+    printf '{"password":%s,"otpauth":%s,"org":"individual"}' "$(js "$pw")" "$(js "$uri")" \
+      | _acct add "$u" >&2 && echo "redeem: $u created; login $u works now" >&2
+  else
+    echo "Scan this into your authenticator app (shown once):" >&2
+    if command -v qrencode >/dev/null 2>&1; then printf '%s' "$uri" | qrencode -t ansiutf8 >&2; fi
+    printf '%s\n' "$uri" >&2
+  fi
+}
+pending() {  # pending TOKEN: the transfer id offered to me (from /v1/me), or nothing
+  local r; r=$(call "$1" GET /me)
+  printf '%s' "${r%%  \[HTTP*}" | python3 -c 'import json,sys
+d=json.load(sys.stdin)
+ids=[v["transfer_id"] for v in d.get("vehicles",[]) if v.get("role")=="Prospective owner"]
+print(ids[0]) if ids else sys.exit(1)'
+}
+accept() {  # accept TOKEN ID: accept the transfer offered to me
+  call "$1" POST "/transfers/$2/accept"
 }
 reauth() {  # reauth TOKEN USER: refresh MFA (needed for offer/accept/grant after 5 minutes)
   call "$1" POST /auth/reauth "{\"code\":$(js "$(_secret code "$2")")}"

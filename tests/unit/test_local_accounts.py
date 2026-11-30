@@ -36,11 +36,11 @@ def _stack(tmp_path: Path, pki) -> dict[str, Path]:
             "cert": pki.client_cert, "out": tmp_path / "creds"}
 
 
-def _run(s: dict[str, Path], *args: str) -> subprocess.CompletedProcess[str]:
+def _run(s: dict[str, Path], *args: str, stdin: str | None = None) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [sys.executable, "tools/local_accounts.py", "--db", str(s["db"]), "--db-key", str(s["key"]),
          "--out", str(s["out"]), *args],
-        cwd=ROOT, capture_output=True, text=True, timeout=120, check=False,
+        cwd=ROOT, capture_output=True, text=True, timeout=120, check=False, input=stdin,
     )
 
 
@@ -193,3 +193,30 @@ def test_enrollment_code_is_printed_alone(tmp_path: Path, pki) -> None:
     creds = json.loads((s["out"] / "credentials.json").read_text(encoding="utf-8"))
     r = _run(s, "enrollment-code")
     assert r.returncode == 0 and r.stdout.strip() == creds["enrollment_code"]
+
+
+def test_add_stores_a_redeemed_account(tmp_path: Path, pki) -> None:
+    """`add USER` (one JSON object on stdin, never argv) appends the account and
+    re-renders credentials.json, the Bitwarden csv and credentials.txt."""
+    s = _stack(tmp_path, pki)
+    assert _create(s).returncode == 0
+    payload = json.dumps({"password": "invited-password-1",
+                          "otpauth": pyotp.TOTP(pyotp.random_base32()).provisioning_uri(
+                              name="buyer1", issuer_name="SecureTelemetry"),
+                          "org": "individual"})
+    r = _run(s, "add", "buyer1", stdin=payload)
+    assert r.returncode == 0, r.stderr
+    creds = json.loads((s["out"] / "credentials.json").read_text(encoding="utf-8"))
+    assert any(a["username"] == "buyer1" for a in creds["accounts"])
+    assert _run(s, "password", "buyer1").stdout.strip() == "invited-password-1"
+    rows = list(csv.reader((s["out"] / "bitwarden-import.csv").open(encoding="utf-8", newline="")))
+    assert "buyer1" in {row[8] for row in rows[1:]}
+    assert _run(s, "add", "buyer1", stdin=payload).returncode != 0
+
+
+def test_add_rejects_a_bad_link(tmp_path: Path, pki) -> None:
+    s = _stack(tmp_path, pki)
+    assert _create(s).returncode == 0
+    r = _run(s, "add", "buyer2", stdin=json.dumps(
+        {"password": "invited-password-2", "otpauth": "not-a-link", "org": "individual"}))
+    assert r.returncode != 0
