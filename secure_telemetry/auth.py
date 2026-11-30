@@ -68,6 +68,8 @@ def create_user(
     password: str,
     org: str,
     kind: str = "person",
+    *,
+    commit: bool = True,
 ) -> tuple[int, str]:
     """Provision an account and return its id and one-time TOTP setup URI."""
     if _USERNAME.fullmatch(username) is None:
@@ -84,7 +86,8 @@ def create_user(
         """,
         (username, org, kind, password_hash, secret),
     )
-    conn.commit()
+    if commit:
+        conn.commit()
     user_id = cursor.lastrowid
     if user_id is None:
         raise RuntimeError("user insert did not return an id")

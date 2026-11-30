@@ -633,14 +633,20 @@ def test_redeem_is_rate_limited(api_env: ApiEnv) -> None:
     responses = [
         api_env.client.post(
             "/v1/auth/redeem-invite",
-            json={"username": "nobody", "code": f"wrong-{i}", "password": PASSWORD},
+            json={"username": "victim1", "code": f"wrong-{i}", "password": PASSWORD},
         )
-        for i in range(12)
+        for i in range(7)
     ]
     assert all(response.status_code != 500 for response in responses)
     limited = [response for response in responses if response.status_code == 429]
     assert limited
     assert all(response.json() == {"error": "rate_limited"} for response in limited)
+
+    other = api_env.client.post(
+        "/v1/auth/redeem-invite",
+        json={"username": "other1", "code": "wrong-code", "password": PASSWORD},
+    )
+    assert other.status_code == 403
 
 
 def test_owner_can_invite_a_buyer_then_sell(api_env: ApiEnv) -> None:

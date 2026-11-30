@@ -122,7 +122,9 @@ def redeem_invite(
             raise refuse()
         try:
             # org is always 'individual', whatever the stored invite row says.
-            user_id, uri = auth.create_user(conn, username, password, "individual", "person")
+            user_id, uri = auth.create_user(
+                conn, username, password, "individual", "person", commit=False
+            )
         except ValueError:
             raise refuse() from None
         except Exception as exc:  # sqlcipher3 raises its own IntegrityError class
@@ -130,5 +132,7 @@ def redeem_invite(
                 raise
             raise refuse() from None
         invitee = Subject("person", user_id, None, None)
-        ownership._audit(conn, invitee, Action.REDEEM_INVITE, None, True, "ok", now)
+        ownership._audit(
+            conn, invitee, Action.REDEEM_INVITE, None, True, "ok", now, commit=False
+        )
         return uri

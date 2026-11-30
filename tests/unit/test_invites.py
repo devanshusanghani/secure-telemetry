@@ -8,7 +8,7 @@ import pyotp
 import pytest
 
 from secure_telemetry import auth, db, invites, ownership
-from secure_telemetry.model import Subject
+from secure_telemetry.model import Action, Subject
 
 T0 = 1_000_000.0
 ASSET = "A-S01"
@@ -147,6 +147,27 @@ def test_redeem_creates_an_individual_person_who_can_log_in(w) -> None:
     mfa = auth.begin_login(conn, "customer1", "new-password-123", T0 + 20)
     token = auth.complete_mfa(conn, mfa, pyotp.parse_uri(uri).at(T0 + 20), T0 + 20)
     assert len(token) >= 20
+
+
+@pytest.mark.unit
+def test_redeem_rolls_back_if_the_audit_fails(w, monkeypatch) -> None:
+    conn, ids = w["conn"], w["ids"]
+    code, _ = invites.create_invite(conn, person(ids["dealer"]), "customer1", T0)
+    real_audit = ownership._audit
+
+    def failing_audit(conn, subject, action, asset_id, allowed, reason, now, **kwargs):
+        if action is Action.REDEEM_INVITE and allowed is True:
+            raise RuntimeError("audit failed")
+        return real_audit(conn, subject, action, asset_id, allowed, reason, now, **kwargs)
+
+    monkeypatch.setattr(ownership, "_audit", failing_audit)
+    with pytest.raises(RuntimeError, match="audit failed"):
+        invites.redeem_invite(conn, "customer1", code, "new-password-123", T0 + 1)
+    assert conn.execute("SELECT 1 FROM users WHERE username='customer1'").fetchone() is None
+
+    monkeypatch.setattr(ownership, "_audit", real_audit)
+    uri = invites.redeem_invite(conn, "customer1", code, "new-password-123", T0 + 2)
+    assert uri.startswith("otpauth://totp/")
 
 
 @pytest.mark.unit

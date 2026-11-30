@@ -7,6 +7,7 @@ import collections
 import json
 import logging
 import math
+import threading
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -159,9 +160,10 @@ def _sample(sample: storage.Sample) -> dict[str, Any]:
 # "truncated" is true so the client can narrow the window.
 MAX_TELEMETRY_ROWS = 10_000
 
-# Redeem attempts allowed per rolling minute across all callers; the
-# unauthenticated endpoint is otherwise a free oracle for invite codes.
-REDEEM_PER_MINUTE = 10
+# Redeem attempts allowed per rolling minute; the global ceiling bounds total
+# work while the per-user limit prevents one username from blocking another.
+REDEEM_PER_USER_PER_MINUTE = 5
+REDEEM_PER_MINUTE = 120
 
 
 def create_app(
@@ -229,7 +231,9 @@ def create_app(
         log.error("API request failed (%s)", type(exc).__name__)
         return _error(500, "internal")
 
-    redeem_times: collections.deque[float] = collections.deque()
+    redeem_lock = threading.Lock()
+    redeem_all: collections.deque[float] = collections.deque()
+    redeem_by_user: dict[str, collections.deque[float]] = {}
 
     @app.post("/v1/auth/login")
     def login(body: LoginBody, conn: Any = Depends(connection)) -> dict[str, str]:
@@ -480,11 +484,23 @@ def create_app(
         conn: Any = Depends(connection),
     ) -> dict[str, str]:
         now = clock()
-        while redeem_times and redeem_times[0] < now - 60:
-            redeem_times.popleft()
-        if len(redeem_times) >= REDEEM_PER_MINUTE:
-            raise HTTPException(429)
-        redeem_times.append(now)
+        with redeem_lock:
+            cutoff = now - 60
+            while redeem_all and redeem_all[0] < cutoff:
+                redeem_all.popleft()
+            for username, times in list(redeem_by_user.items()):
+                while times and times[0] < cutoff:
+                    times.popleft()
+                if not times:
+                    del redeem_by_user[username]
+            user_times = redeem_by_user.setdefault(body.username, collections.deque())
+            if (
+                len(redeem_all) >= REDEEM_PER_MINUTE
+                or len(user_times) >= REDEEM_PER_USER_PER_MINUTE
+            ):
+                raise HTTPException(429)
+            redeem_all.append(now)
+            user_times.append(now)
         return {
             "otpauth": invites.redeem_invite(conn, body.username, body.code, body.password, clock())
         }
