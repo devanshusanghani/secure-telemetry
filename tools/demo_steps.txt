@@ -1,0 +1,132 @@
+# Steps for tools/demo_walkthrough.sh. One command per step; see the header of that script.
+### §1 Transport: TLS 1.3 only
+@ say TLS 1.2 is refused: there is no downgrade
+echo | openssl s_client -connect 127.0.0.1:9443 -tls1_2 -CAfile "$CA" 2>&1 | grep -E 'alert|error' | head -2
+@ say TLS 1.3 works, and the server certificate is checked against our own CA
+echo | openssl s_client -connect 127.0.0.1:9443 -tls1_3 -CAfile "$CA" 2>&1 | grep -E '^ *Protocol|Verify return'
+@ say Ingest takes only gateways with their own certificate; a client without one is refused
+curl -s --max-time 5 --cacert "$CA" https://127.0.0.1:8443/health; echo "curl exit=$? (non-zero: refused)"
+### §2 Logged in is not allowed
+@ say There is no way to sign yourself up
+@ expect 404
+curl -s --cacert "$CA" -X POST "$API/auth/register" -w '  [HTTP %{http_code}]\n'
+@ say The dealer logs in: password first, then a 6-digit TOTP code
+DEALER=$(login dealer) && echo "dealer logged in; the session token is in \$DEALER and is never shown"
+@ say Logged in, but the dealer has no right to this car
+@ expect 403
+call $DEALER GET "/assets/A-S01/telemetry?signal=engine_speed"
+@ say The manufacturer logs in
+MAKER=$(login maker) && echo "maker logged in"
+@ say The manufacturer label grants nothing either
+@ expect 403
+call $MAKER GET "/assets/A-S01/telemetry?signal=coolant_temp"
+### §3 Owner enrolls and reads
+@ say The owner logs in
+OWNER=$(login owner) && echo "owner logged in"
+@ say The one-time enrollment code the admin printed when registering A-S01
+CODE=$(enrollment_code) && echo "enrollment code loaded into \$CODE"
+@ say The owner claims the car with the code
+@ expect 204
+call $OWNER POST /assets/A-S01/enroll "{\"code\":\"$CODE\"}"
+@ say The same code again: it works only once
+@ expect 403
+call $OWNER POST /assets/A-S01/enroll "{\"code\":\"$CODE\"}"
+@ say The owner reads the newest values
+@ expect 200
+call $OWNER GET "/assets/A-S01/latest?$SIG"
+@ say The owner reads the last hour of stored data
+@ expect 200
+call $OWNER GET "/assets/A-S01/telemetry?signal=engine_speed"
+### §4 Least privilege: a scoped grant
+@ say The owner shares three engine signals with the service shop for one hour
+@ expect 201
+call $OWNER POST /assets/A-S01/grants "{\"grantee\":\"service\",\"signals\":[\"engine_speed\",\"coolant_temp\",\"oil_pressure\"],\"modes\":[\"stored\",\"live\"],\"not_after\":$NA}"
+@ say The service shop logs in
+SERVICE=$(login service) && echo "service logged in"
+@ say A granted signal: allowed
+@ expect 200
+call $SERVICE GET "/assets/A-S01/latest?signal=coolant_temp"
+@ say Vehicle speed was not granted: refused
+@ expect 403
+call $SERVICE GET "/assets/A-S01/latest?signal=vehicle_speed"
+@ say A grantee cannot share onwards
+@ expect 403
+call $SERVICE POST /assets/A-S01/grants "{\"grantee\":\"dealer\",\"signals\":[\"coolant_temp\"],\"modes\":[\"stored\"],\"not_after\":$NA}"
+### §5 Dealer takeover attempt
+@ say Only the owner can offer the car
+@ expect 403
+call $DEALER POST /assets/A-S01/transfers '{"buyer":"dealer"}'
+@ say No offer names the dealer, so it cannot accept one
+@ expect 403
+call $DEALER POST /transfers/1/accept
+### §6 Selling the car
+@ say Selling needs a TOTP code from the last 5 minutes: the owner confirms with a fresh one
+@ expect 204
+reauth $OWNER owner
+@ say The owner offers A-S01 to buyer
+TID=$(offer $OWNER buyer) && echo "transfer id: $TID"
+@ say The buyer logs in
+BUYER=$(login buyer) && echo "buyer logged in"
+@ say The buyer sees the offer: role "Prospective owner"
+@ expect 200
+me $BUYER
+@ say The buyer accepts
+@ expect 204
+call $BUYER POST /transfers/$TID/accept
+@ say Accepting the same offer again is refused
+@ expect 403
+call $BUYER POST /transfers/$TID/accept
+@ say The old owner is cut off at once
+@ expect 403
+call $OWNER GET "/assets/A-S01/latest?signal=engine_speed"
+@ say The old owner's grant to the service shop is gone too
+@ expect 403
+call $SERVICE GET "/assets/A-S01/latest?signal=coolant_temp"
+@ say The buyer reads, but only data from the new ownership (epoch 2)
+@ expect 200
+call $BUYER GET "/assets/A-S01/telemetry?signal=engine_speed"
+@ say The buyer reads the audit log of the new ownership
+@ expect 200
+call $BUYER GET /assets/A-S01/audit
+### §6b Invite a new person and resell
+@ say The new owner confirms with a fresh TOTP code
+@ expect 204
+reauth $BUYER buyer
+@ say The owner invites buyer1: a single-use code, valid 24 h, stored only as a hash
+CODE1=$(invite $BUYER buyer1) && echo "invite code for buyer1: $CODE1"
+@ say buyer1 redeems the code and gets an account with their own password and TOTP
+redeem buyer1 "$CODE1"
+@ say buyer1 logs in
+BUYER1=$(login buyer1) && echo "buyer1 logged in"
+@ say buyer1 starts with nothing: an invite never gives a car
+@ expect 200
+me $BUYER1
+@ say The seller confirms with a fresh TOTP code
+@ expect 204
+reauth $BUYER buyer
+@ say The seller offers A-S01 to buyer1
+TID2=$(offer $BUYER buyer1) && echo "transfer id: $TID2"
+@ say buyer1 confirms with a fresh TOTP code
+@ expect 204
+reauth $BUYER1 buyer1
+@ say buyer1 accepts
+@ expect 204
+accept $BUYER1 $TID2
+@ say buyer1 is now the Vehicle owner
+@ expect 200
+me $BUYER1
+@ say Who can reach A-S01 now: only buyer1
+@ expect 200
+access $BUYER1
+@ say The previous owner is cut off
+@ expect 403
+call $BUYER GET "/assets/A-S01/latest?signal=engine_speed"
+@ say The manufacturer confirms with a fresh code, then tries to invite: refused
+@ expect 204
+reauth $MAKER maker
+@ say A manufacturer cannot invite anyone
+@ expect 403
+call $MAKER POST /invites '{"username":"sneaky1"}'
+### §7 Spoofing on the bus
+@ say The gateway's counters: mitm_dropped above 0 means the attacker's frames (SA 0x27) were dropped
+gateway_health

@@ -243,4 +243,87 @@ package Sequences {
                epoch in force at capture time and are invisible to the buyer. */
         message ok200 of ApiResponse from api to buyerClient;
     }
+
+    // ------------------------------------------------------------------
+    // 7. Account invitation and vehicle enrollment.
+    // ------------------------------------------------------------------
+    occurrence def EnrollAccountAndVehicle {
+        doc /* Sequence rendered in diagrams/06-seq-enroll.puml. */
+        ref part inviterClient : Clients;             // dealer or owner
+        ref part inviteeClient : Clients;             // named username
+        ref part adminClient : Clients;               // CLI on daily-server
+        ref part api : ReaderApi;                     // :9443
+        ref part auth : AuthService;
+        ref part pdp : PolicyDecisionPoint;
+        ref part ownership : OwnershipService;
+        ref part store : EncryptedStore;
+        ref part audit : AuditLog;
+
+        message inviteNamedUser of EnrollRequest from inviterClient to api;
+        doc /* Fresh MFA; POST /v1/invites names the username and returns a
+               single-use code shown once for out-of-band delivery. */
+        message redeemInvite of EnrollRequest from inviteeClient to api;
+        doc /* The invitee supplies the bound username and code, chooses their
+               own password, and receives their own TOTP otpauth secret. */
+        message createAccount of LoginRequest from api to auth;
+        message persistAccount of Decision from auth to store;
+        message registerAsset of EnrollRequest from adminClient to ownership;
+        doc /* The admin registers the unowned asset and delivers its single-use
+               enrollment code to the owner out of band. */
+        message reauthOwner of MfaChallenge from inviteeClient to api;
+        message enrollAsset of EnrollRequest from inviteeClient to ownership;
+        doc /* Fresh MFA (<= 300 s); the PDP requires an unowned asset and a
+               matching enrollment-code hash. */
+        message decideEnroll of Decision from ownership to pdp;
+        message establishEpoch1 of Decision from ownership to store;
+        doc /* owner_id := invitee; epoch := 1; INSERT epochs(1, now). */
+        message enrolled204 of ApiResponse from api to inviteeClient;
+        message replayEnroll of EnrollRequest from inviteeClient to ownership;
+        message denyAlreadyEnrolled of Decision from pdp to ownership;
+        message replayForbidden403 of ErrorBody from api to inviteeClient;
+        doc /* Reusing the code is refused because the asset is already owned. */
+        message denyRow of AuditRow from ownership to audit;
+    }
+
+    // ------------------------------------------------------------------
+    // 8. Telemetry path — bus capture through current-epoch read.
+    // ------------------------------------------------------------------
+    occurrence def TelemetryPath {
+        doc /* Sequence rendered in diagrams/06-seq-telemetry.puml. */
+        ref part bus : Vehicle;
+        ref part gw : Gateway;
+        ref part ingest : IngestServer;               // :8443
+        ref part policy : AccessPolicyFile;
+        ref part ownership : OwnershipService;
+        ref part store : EncryptedStore;
+        ref part ownerClient : Clients;
+        ref part api : ReaderApi;                     // :9443
+        ref part pdp : PolicyDecisionPoint;
+        ref part audit : AuditLog;
+
+        message candumpReadOnly of IngestBatch from bus to gw;
+        doc /* SSH forced command candump -L provides read-only bus capture. */
+        message decodeJ1939 of IngestBatch from gw to gw;
+        doc /* The gateway decodes J1939 and drops SA 0x27 before cataloging. */
+        message postIngestTls13 of IngestBatch from gw to ingest;
+        doc /* mTLS 1.3 POST /v1/ingest; the client-certificate fingerprint is
+               bound to the publishing asset, and a wrong asset is refused. */
+        message bindIdentity of Decision from ingest to policy;
+        message stampEpoch of Decision from ingest to ownership;
+        doc /* epoch_at(asset, ts) stamps each sample with the ownership epoch
+               in force at its timestamp. */
+        message sealAndStore of StoredAck from ingest to store;
+        doc /* AES-256-GCM per row with asset|epoch|signal|seq|ts AAD, persisted
+               in the encrypted SQLCipher store. */
+        message getCurrentEpoch of TelemetryQuery from ownerClient to api;
+        message decideRead of Decision from api to pdp;
+        doc /* The PDP checks owner or grant permissions for the requested mode
+               and signals; denied reads return the uniform 403 response. */
+        message loadCurrentEpoch of TelemetryQuery from api to store;
+        doc /* latest_samples/load_samples filter epoch = asset.epoch, so only
+               samples from the current ownership epoch are returned. */
+        message samples of IngestBatch from store to api;
+        message allowRow of AuditRow from api to audit;
+        message ok200 of ApiResponse from api to ownerClient;
+    }
 }

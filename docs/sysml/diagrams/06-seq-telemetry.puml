@@ -1,0 +1,80 @@
+@startuml 06-seq-telemetry
+' Sequence: telemetry after enrollment - bus to database to reader
+' (docs/sysml/06-sequences.sysml; gateway/ sources.py / pipeline.py / uplink.py,
+'  ingest_server.py, ownership.py epoch_at, storage.py, api.py latest / telemetry)
+skinparam monochrome true
+skinparam shadowing false
+title Telemetry after enrollment: bus -> database -> owner and grantee (A-S01)
+
+actor "Lab board\n(CAN bus)" as BUS
+actor "Owner (customer1)" as OW
+actor "Service (grantee)" as SV
+participant "Gateway\n(secure_telemetry/gateway)" as GW
+participant "IngestApi :8443\n(ingest_server.py)" as ING
+participant "Policy\n(policy.py)" as POL
+participant "PDP\ndecide()" as PDP
+participant "Ownership\n(ownership.py)" as OWN
+participant "Storage AES-GCM\n(storage.py)" as STO
+participant "ReaderApi :9443\n(api.py)" as API
+database "SQLCipher DB\nsamples / ingest_seq" as DB
+participant "AuditLog\n(append-only)" as AUD
+
+== before enrollment ==
+BUS -> GW : frames captured while A-S01 is unowned
+GW -> ING : mTLS 1.3 POST /v1/ingest  (client cert = asset identity)
+ING -> OWN : epoch_at("A-S01", ts)
+OWN --> ING : None  (asset unowned)
+ING -> STO : store_samples(epoch 0)
+STO -> DB : INSERT samples  (SQLCipher)
+note over ING, DB : epoch 0 = no ownership epoch; reads load\nthe current epoch only -> nobody can read them
+
+== bus to database ==
+BUS -> GW : SSH forced command candump -L  (read-only)
+GW -> GW : J1939 decode (pipeline.py);\nSA 0x27 -> mitm_dropped before the catalog
+GW -> GW : batch (uplink.py)
+GW -> ING : mTLS 1.3 POST :8443/v1/ingest\n(client cert = the asset's certificate)
+ING -> POL : fingerprint(cert) -> identity_for_fingerprint
+POL --> ING : MachineIdentity bound to A-S01\n(publish only; wrong asset -> 403)
+ING -> ING : rate limit: token bucket per fingerprint -> 429
+ING -> DB : seq advance (ingest_seq, seq must strictly\nincrease; replayed seq -> 409)
+ING -> OWN : epoch_at("A-S01", ts) per sample
+OWN --> ING : the ownership epoch at each ts
+ING -> STO : store_samples
+STO -> STO : AES-256-GCM per row,\nAAD = asset|epoch|signal|seq|ts
+STO -> DB : INSERT samples  (SQLCipher)
+ING --> GW : **201** {"stored": n}
+
+== owner reads ==
+OW -> API : GET :9443/v1/assets/A-S01/latest?signal=coolant_temp\n(Authorization: Bearer session)
+API -> PDP : decide(owner, READ_LIVE, asset, grants)
+PDP --> API : allow (owner)
+API -> STO : latest_samples(epoch = asset.epoch,\ngranted signals, max_age 10 s)
+STO -> DB : SELECT samples WHERE epoch = current only
+STO --> API : rows  (AES-GCM opened, AAD verified)
+API -> AUD : allow read  (one row per allowed read)
+API --> OW : **200** {asset_id, epoch, samples}
+
+OW -> API : GET :9443/v1/assets/A-S01/telemetry?signal=...
+API -> PDP : decide(owner, READ_STORED, asset, grants)
+PDP --> API : allow (owner)
+API -> STO : load_samples(epoch = current only,\ntime window <= 24 h)
+STO --> API : rows (newest first, capped)
+API --> OW : **200** {asset_id, epoch, samples, truncated}
+
+== grantee reads ==
+SV -> API : GET :9443/v1/assets/A-S01/latest?signal=coolant_temp\n(Authorization: Bearer session)
+API -> PDP : decide(service, READ_LIVE, asset, grants)
+PDP --> API : allow  (grant: signal coolant_temp, mode live,\nnot_before <= now <= not_after, epoch = current)
+API -> STO : latest_samples(epoch = current, coolant_temp)
+STO --> API : rows
+API -> AUD : allow read
+API --> SV : **200**
+
+SV -> API : GET :9443/v1/assets/A-S01/latest?signal=vehicle_speed
+API -> PDP : decide(service, READ_LIVE, asset, grants)
+PDP --> API : deny "no_grant"  (vehicle_speed not in the grant)
+API -> AUD : deny no_grant
+API --> SV : **403** {"error":"forbidden"}
+
+note over GW : gateway certificate = publish / health only\n(policy.py ACTIONS); reads need a user session on :9443
+@enduml

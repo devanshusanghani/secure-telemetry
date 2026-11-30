@@ -1,7 +1,10 @@
 # How-to guide: run, check, deploy, demo and submit Secure Telemetry
 
 Step-by-step, in the order you do them. Each part says how long it takes and
-what you should see when it worked.
+what you should see when it worked. For features, who can do what, every command and
+questions and answers see [`user-guide.md`](user-guide.md); each demo scenario in the browser
+and in the terminal is in [`demo-scenarios.md`](demo-scenarios.md); every abbreviation is in
+[`glossary.md`](glossary.md).
 
 **On Windows, everything runs in WSL (Ubuntu).** Native Windows does not work:
 `pip` finds no `sqlcipher3-binary` wheel for Windows, and PowerShell cannot
@@ -202,10 +205,10 @@ which does not apply here), and a health line where `samples` and `uplink sent` 
 
 ### A4. Run the demo locally (12 min)
 
-1. Rehearse it unattended first (1 min). It runs every command of `docs/demo-runbook.md` §1–§7 and
+1. Rehearse it unattended first (1 min). It runs every command of `docs/demo-runbook.md` §1–§7 and §6b (invite and resell), and
    checks each expected answer:
    ```bash
-   bash tools/demo_rehearsal.sh       # expect: rehearsal: 24 passed, 0 failed
+   bash tools/demo_rehearsal.sh       # expect: rehearsal: 36 passed, 0 failed
    ```
    It uses up the one-time enrollment, so make a fresh stack before the real run:
    ```bash
@@ -254,6 +257,38 @@ bash tools/local_stack.sh reset    # stop and delete ~/st-local; asks first
 ```
 After `reset` the next `up` makes a new CA, so run `setup` again and remove the old entries from
 the authenticator app.
+
+### A8. Two people, and the browser console (optional, 10 min)
+
+**Two terminals.** Accounts, invitations and the two-person resale are in `docs/demo-runbook.md`
+§6b. Each terminal runs `source tools/demo_env.sh --local` itself (tokens are per shell), so one
+window can be the seller and the other the buyer. The same section shows how a second person on
+another PC joins the daily-server demo through an SSH tunnel.
+
+**Browser console.** The console is a local web page with two side-by-side panels, Person A and
+Person B. Each panel logs in as any account and presses buttons for the same actions as the shell
+helpers. For every request it shows the real TLS 1.3 handshake, captured from the actual
+connection (ClientHello, ServerHello, EncryptedExtensions, Certificate, CertificateVerify,
+Finished), the server certificate it verified, and the HTTP status. Passwords, codes and session
+tokens never reach the page: sessions stay inside the console process, and replies are redacted.
+```bash
+bash tools/local_stack.sh console          # then open http://127.0.0.1:8088/ in Windows
+```
+With `setup --auto` credentials, Log in needs only the user name; Enroll fills in the A-S01 code;
+Redeem creates the invitee with a generated password and saves it, so their Log in works next. A
+transfer story to try: A=owner Log in, Enroll, Who has access; A sets other user=buyer, then
+Offer (a 403 means the login is more than 5 minutes old: press Log in again);
+B=buyer Log in, Find my offer, Accept offer; A Latest values (403, cut off).
+
+The console binds 127.0.0.1 only, refuses any other `Host` header, and every button press carries a
+per-launch token from the page, so another site open in the browser cannot drive it. Ctrl-C stops it;
+the stack keeps running.
+
+On daily-server, use it from a laptop through the tunnel in the runbook's two-PC setup (§6b steps
+1–3, all inside WSL, with the local stack down so port 9443 is free), then
+`python3 tools/demo_console/app.py --ca ~/st-ca.pem` (after `pip install -r requirements.txt` in
+the repository's virtual environment), and type the password and 6-digit code in the
+panel's login row. Redeem is terminal-only there (`redeem USER CODE` shows the QR code once).
 
 ---
 

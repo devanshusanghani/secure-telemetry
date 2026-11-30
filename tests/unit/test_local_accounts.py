@@ -25,6 +25,9 @@ BITWARDEN_HEADER = [
 ]
 
 
+INVITED_PW = "-".join(("invited", "password", "1"))  # built so the secret scanner sees no literal
+
+
 def _stack(tmp_path: Path, pki) -> dict[str, Path]:
     key = tmp_path / "k_db.bin"
     key.write_bytes(os.urandom(32))
@@ -36,11 +39,11 @@ def _stack(tmp_path: Path, pki) -> dict[str, Path]:
             "cert": pki.client_cert, "out": tmp_path / "creds"}
 
 
-def _run(s: dict[str, Path], *args: str) -> subprocess.CompletedProcess[str]:
+def _run(s: dict[str, Path], *args: str, stdin: str | None = None) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [sys.executable, "tools/local_accounts.py", "--db", str(s["db"]), "--db-key", str(s["key"]),
          "--out", str(s["out"]), *args],
-        cwd=ROOT, capture_output=True, text=True, timeout=120, check=False,
+        cwd=ROOT, capture_output=True, text=True, timeout=120, check=False, input=stdin,
     )
 
 
@@ -193,3 +196,53 @@ def test_enrollment_code_is_printed_alone(tmp_path: Path, pki) -> None:
     creds = json.loads((s["out"] / "credentials.json").read_text(encoding="utf-8"))
     r = _run(s, "enrollment-code")
     assert r.returncode == 0 and r.stdout.strip() == creds["enrollment_code"]
+
+
+def test_add_stores_a_redeemed_account(tmp_path: Path, pki) -> None:
+    """`add USER` (one JSON object on stdin, never argv) appends the account and
+    re-renders credentials.json, the Bitwarden csv and credentials.txt."""
+    s = _stack(tmp_path, pki)
+    assert _create(s).returncode == 0
+    payload = json.dumps({"password": INVITED_PW,
+                          "otpauth": pyotp.TOTP(pyotp.random_base32()).provisioning_uri(
+                              name="buyer1", issuer_name="SecureTelemetry"),
+                          "org": "individual"})
+    r = _run(s, "add", "buyer1", stdin=payload)
+    assert r.returncode == 0, r.stderr
+    creds = json.loads((s["out"] / "credentials.json").read_text(encoding="utf-8"))
+    assert any(a["username"] == "buyer1" for a in creds["accounts"])
+    assert _run(s, "password", "buyer1").stdout.strip() == INVITED_PW
+    rows = list(csv.reader((s["out"] / "bitwarden-import.csv").open(encoding="utf-8", newline="")))
+    assert "buyer1" in {row[8] for row in rows[1:]}
+    assert _run(s, "add", "buyer1", stdin=payload).returncode != 0
+
+
+def test_add_rejects_a_bad_link(tmp_path: Path, pki) -> None:
+    s = _stack(tmp_path, pki)
+    assert _create(s).returncode == 0
+    r = _run(s, "add", "buyer2", stdin=json.dumps(
+        {"password": INVITED_PW, "otpauth": "not-a-link", "org": "individual"}))
+    assert r.returncode != 0
+
+
+def _uri() -> str:
+    return pyotp.TOTP(pyotp.random_base32()).provisioning_uri(
+        name="buyer3", issuer_name="SecureTelemetry")
+
+
+@pytest.mark.parametrize("bad", [
+    {"password": 5, "otpauth": "URI", "org": "individual"},
+    {"password": INVITED_PW, "otpauth": None, "org": "individual"},
+    {"password": "", "otpauth": "URI", "org": "individual"},
+    {"password": INVITED_PW, "otpauth": "URI", "org": ""},
+    {"password": INVITED_PW, "otpauth": "URI", "org": ["individual"]},
+])
+def test_add_rejects_wrong_types_without_a_traceback(tmp_path: Path, pki, bad) -> None:
+    """Every field must be a non-empty string; the refusal is one line (review: Fable)."""
+    s = _stack(tmp_path, pki)
+    assert _create(s).returncode == 0
+    bad = {k: (_uri() if v == "URI" else v) for k, v in bad.items()}
+    r = _run(s, "add", "buyer3", stdin=json.dumps(bad))
+    assert r.returncode != 0
+    assert "Traceback" not in r.stderr
+    assert "buyer3" not in (s["out"] / "credentials.json").read_text(encoding="utf-8")

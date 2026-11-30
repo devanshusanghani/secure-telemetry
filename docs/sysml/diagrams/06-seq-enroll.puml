@@ -1,0 +1,70 @@
+@startuml 06-seq-enroll
+' Sequence: account invite, then vehicle enrollment
+' (docs/sysml/06-sequences.sysml; invites.py create_invite / redeem_invite,
+'  ownership.py register_asset / enroll)
+skinparam monochrome true
+skinparam shadowing false
+title Enrollment: account invite, then vehicle enrollment (A-S01)
+
+actor "Dealer" as D
+actor "Customer" as C
+actor "Owner (customer1)" as OW
+actor "Admin (CLI on server)" as AD
+participant "Admin CLI\n(cli.py)" as CLI
+participant "ReaderApi :9443\n(api.py)" as API
+participant "Invites\n(invites.py)" as INV
+participant "Auth\n(auth.py)" as AUTH
+participant "PDP\ndecide()" as PDP
+participant "Ownership\n(ownership.py)" as OWN
+database "SQLCipher DB\nusers / invites /\nassets / epochs" as DB
+participant "AuditLog\n(append-only)" as AUD
+
+== Part A: invite (dealer, fresh MFA) ==
+D -> API : POST /v1/auth/reauth {code}  (TOTP, sets mfa_at)
+API --> D : 204
+D -> API : POST /v1/invites {username:"customer1"}
+API -> INV : create_invite(dealer, "customer1")
+INV -> DB : INSERT invites(code_hash, expires +24 h)  -- sha256, single-use
+INV -> AUD : allow invite
+API --> D : **201** {code}  (shown once, never stored)
+D -> C : invite code (out of band)
+
+== Part A: redeem (new customer, no auth) ==
+C -> API : POST /v1/auth/redeem-invite {username, code, password}
+API -> INV : redeem_invite("customer1", code, password)
+INV -> AUTH : create_user(org individual, kind person)
+AUTH -> DB : INSERT users(password hash, TOTP secret)
+INV -> DB : invite used := now
+INV -> AUD : allow redeem_invite
+API --> C : **201** {otpauth}
+C -> C : scan otpauth (TOTP);\nthen normal login (06-seq-login)
+
+== Part B: admin registers the vehicle ==
+AD -> CLI : register-asset A-S01
+CLI -> OWN : register_asset("A-S01")
+OWN -> DB : INSERT assets(owner NULL, enroll_code_hash,\nexpires +24 h)  -- sha256, single-use
+CLI --> AD : enroll code (shown once, never stored)
+AD -> OW : enroll code (out of band)
+
+== Part B: enroll (owner, fresh MFA) ==
+OW -> API : POST /v1/auth/reauth {code}  (TOTP, sets mfa_at)
+API --> OW : 204
+OW -> API : POST /v1/assets/A-S01/enroll {code}
+API -> OWN : enroll(owner, A-S01, code)
+OWN -> PDP : decide(owner, ENROLL, asset)
+PDP --> OWN : allow (fresh MFA <= 300 s, asset unowned)
+OWN -> DB : load asset; code hash compare\n(sha256, compare_digest)
+OWN -> DB : owner_id := owner; epoch := 1;\nINSERT epochs(1, now)
+OWN -> AUD : allow enroll
+API --> OW : **204**
+
+== replay refused ==
+OW -> API : POST /v1/assets/A-S01/enroll {code}  (replay)
+API -> OWN : enroll(owner, A-S01, code)
+OWN -> PDP : decide(owner, ENROLL, asset)
+PDP --> OWN : deny "already_enrolled" (asset owned)
+OWN -> AUD : deny already_enrolled
+API --> OW : **403** {"error":"forbidden"}
+
+note over AD : admin never owns, never reads
+@enduml

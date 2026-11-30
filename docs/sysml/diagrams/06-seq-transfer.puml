@@ -3,7 +3,7 @@
 ' (docs/sysml/06-sequences.sysml; ownership.py offer_transfer / accept_transfer)
 skinparam monochrome true
 skinparam shadowing false
-title Ownership transfer A-ENG-45: offer -> accept -> old owner and old grantee cut off
+title Ownership transfer A-S01: two people, two terminals: offer -> buyer finds it -> accept -> old parties cut off
 
 actor "Owner (alice)" as O
 actor "Buyer" as B
@@ -14,11 +14,14 @@ participant "Ownership\n(ownership.py)" as OWN
 database "SQLCipher DB\nassets / grants /\ntransfers / epochs" as DB
 participant "AuditLog\n(append-only)" as AUD
 
+== who is who ==
+note over O, B : two people, each at their own terminal or PC\n(owner: you; buyer1: Daniel through an SSH tunnel);\neach has their own session token
+
 == offer (owner, fresh MFA) ==
 O -> API : POST /v1/auth/reauth {code}  (TOTP, sets mfa_at)
 API --> O : 204
-O -> API : POST /v1/assets/A-ENG-45/transfers {buyer}
-API -> OWN : offer_transfer(owner, A-ENG-45, "buyer")
+O -> API : POST /v1/assets/A-S01/transfers {buyer}
+API -> OWN : offer_transfer(owner, A-S01, "buyer")
 OWN -> PDP : decide(owner, OFFER, asset epoch 1)
 PDP --> OWN : allow (owner, MFA <= 300 s)
 OWN -> DB : INSERT transfers(status=pending, epoch 1,\nexpires +24 h)  -- one pending per asset
@@ -26,20 +29,22 @@ OWN -> AUD : allow offer
 API --> O : **201** {transfer_id}
 
 == accept (named buyer, fresh MFA) ==
-B -> API : POST /v1/transfers/{tid}/accept  (Bearer, MFA fresh)
+B -> API : GET /v1/me
+API --> B : **200** vehicles: [{asset_id A-S01, role "Prospective owner",\ntransfer_id N, from owner}]
+B -> API : POST /v1/transfers/N/accept  (Bearer, MFA fresh;\nN read from /v1/me, no id passed between people)
 API -> OWN : accept_transfer(buyer, tid)
 OWN -> DB : BEGIN IMMEDIATE (write lock)
 OWN -> DB : load stored offer + asset
 OWN -> PDP : decide(buyer, ACCEPT, asset, offer=stored OfferView)
 PDP --> OWN : allow: pending, this asset+epoch,\nfrom current owner, unexpired, names buyer
 OWN -> DB : owner := buyer; epoch := 2; INSERT epochs(2, now)
-OWN -> DB : DELETE grants WHERE asset = A-ENG-45
+OWN -> DB : DELETE grants WHERE asset = A-S01
 OWN -> DB : transfer status := accepted; COMMIT
 OWN -> AUD : allow accept
 API --> B : **204**
 
 == the old parties are cut off immediately ==
-O -> API : GET /v1/assets/A-ENG-45/telemetry?signal=engine_speed\n(old session still valid)
+O -> API : GET /v1/assets/A-S01/telemetry?signal=engine_speed\n(old session still valid)
 API -> PDP : decide(alice, READ_STORED, epoch 2)
 PDP --> API : deny "no_grant" (not owner any more)
 API -> AUD : deny
@@ -53,6 +58,6 @@ API -> PDP : decide(buyer, READ_STORED, epoch 2)
 PDP --> API : allow (owner)
 API -> DB : load_samples(epoch = 2 only)
 API --> B : **200** epoch-2 samples only\n(previous owner's history not disclosed)
-B -> API : POST /v1/transfers/{tid}/accept  (replay)
+B -> API : POST /v1/transfers/N/accept  (replay)
 API --> B : **403** (offer no longer pending)
 @enduml

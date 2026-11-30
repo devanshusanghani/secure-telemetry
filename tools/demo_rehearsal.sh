@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Rehearse docs/demo-runbook.md §1-§7 against the LOCAL stack and check every
-# expected answer. Needs a fresh stack: up, then setup --auto.
+# Rehearse docs/demo-runbook.md §1-§7 and §6b against the LOCAL stack and check every
+# expected answer (36 checks). Needs a fresh stack: up, then setup --auto.
 #
 #   bash tools/demo_rehearsal.sh
 #
-# The rehearsal uses the one-time enrollment and transfers A-S01 to buyer, so
-# afterwards the live demo needs a fresh stack:
+# The rehearsal uses the one-time enrollment, transfers A-S01 to buyer and
+# resells it to buyer1, so afterwards the live demo needs a fresh stack:
 #   bash tools/local_stack.sh reset && bash tools/local_stack.sh up && bash tools/local_stack.sh setup --auto
 set -uo pipefail
 case "${1:-}" in
@@ -83,9 +83,41 @@ expect 200 "buyer reads (new epoch only)" call "$BUYER" GET "/assets/A-S01/telem
 expect 200 "buyer reads this epoch's audit" call "$BUYER" GET /assets/A-S01/audit
 
 echo "== §7 Spoofing on the bus"
+# the gateway logs its counters every 10 s; right after `up` there may be no line yet, or
+# one from before the first SA 0x27 frame, so wait (up to 25 s) for the condition itself
+for _ in $(seq 25); do
+  grep 'health=' "$ST_LOCAL/logs/gateway-A-S01.log" 2>/dev/null | tail -n 1 \
+    | grep -qE "'mitm_dropped': [1-9]" && break
+  sleep 1
+done
 check "gateway drops SA 0x27 frames (mitm_dropped > 0)" bash -c \
   "grep 'health=' '$ST_LOCAL/logs/gateway-A-S01.log' | tail -n 1 | grep -qE \"'mitm_dropped': [1-9]\""
 
+echo "== §6b Invite and resell (two people)"
+reauth "$DEALER" dealer >/dev/null
+check "a dealer can invite a customer" test -n "$(invite "$DEALER" cust9 2>/dev/null)"
+reauth "$BUYER" buyer >/dev/null
+CODE1=$(invite "$BUYER" buyer1 2>/dev/null)
+check "the owner (buyer) invites buyer1 (single-use code)" test -n "$CODE1"
+check "buyer1 redeems the invite (own password and TOTP)" redeem buyer1 "$CODE1"
+BUYER1=$(login buyer1) || exit 1
+ME1=$(call "$BUYER1" GET /me)
+expect 200 "buyer1 has no vehicles yet" printf '%s\n' "$ME1"
+check "buyer1 starts with no vehicle" grep -q '"vehicles":\[\]' <<<"$ME1"
+reauth "$BUYER" buyer >/dev/null
+TID2=$(offer "$BUYER" buyer1 2>/dev/null)
+check "buyer offers A-S01 to buyer1" test -n "$TID2"
+check "buyer1 finds the offer itself in /v1/me" test -n "$TID2" -a "$(pending "$BUYER1")" = "$TID2"
+reauth "$BUYER1" buyer1 >/dev/null
+expect 204 "buyer1 accepts" accept "$BUYER1" "$TID2"
+expect 403 "the previous owner (buyer) is cut off" call "$BUYER" GET "/assets/A-S01/latest?signal=engine_speed"
+ME2=$(call "$BUYER1" GET /me)
+check "buyer1 is now the Vehicle owner" grep -q "Vehicle owner" <<<"$ME2"
+CODE2=$(invite "$BUYER1" buyer2 2>/dev/null)
+check "the new owner can invite the next buyer" test -n "$CODE2"
+reauth "$MAKER" maker >/dev/null  # fresh MFA, so the 403 is the role check, not staleness
+expect 403 "a manufacturer cannot invite" call "$MAKER" POST /invites '{"username":"sneaky1"}'
+
 echo "rehearsal: $pass passed, $fail failed"
-[ "$fail" -eq 0 ] && echo "A-S01 now belongs to buyer. For a fresh demo: reset, up, setup --auto"
+[ "$fail" -eq 0 ] && echo "A-S01 now belongs to buyer1. For a fresh demo: reset, up, setup --auto"
 [ "$fail" -eq 0 ]
