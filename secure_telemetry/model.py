@@ -19,6 +19,8 @@ class Action(str, Enum):
     READ_AUDIT = "read_audit"
     INGEST = "ingest"
     ADMIN = "admin"
+    INVITE = "invite"
+    REDEEM_INVITE = "redeem_invite"
 
 
 class Mode(str, Enum):

@@ -84,6 +84,17 @@ CREATE TABLE IF NOT EXISTS transfers (
 CREATE UNIQUE INDEX IF NOT EXISTS one_pending_transfer
     ON transfers(asset_id) WHERE status = 'pending';
 
+CREATE TABLE IF NOT EXISTS invites (
+    id INTEGER PRIMARY KEY,
+    username TEXT UNIQUE NOT NULL,
+    org TEXT NOT NULL CHECK (org IN ('individual', 'service', 'manufacturer', 'dealer')),
+    code_hash TEXT NOT NULL,
+    inviter_id INTEGER NOT NULL REFERENCES users(id),
+    created REAL NOT NULL,
+    expires REAL NOT NULL,
+    used REAL
+);
+
 CREATE TABLE IF NOT EXISTS samples (
     id INTEGER PRIMARY KEY,
     asset_id TEXT NOT NULL,

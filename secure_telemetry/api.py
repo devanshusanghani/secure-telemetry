@@ -3,6 +3,7 @@
 # ruff: noqa: B008 - FastAPI dependency injection uses Depends in parameter defaults.
 from __future__ import annotations
 
+import collections
 import json
 import logging
 import math
@@ -17,7 +18,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from secure_telemetry import auth, db, ownership, storage
+from secure_telemetry import auth, db, invites, ownership, roles, storage
 from secure_telemetry.auth import AuthError
 from secure_telemetry.j1939.catalog import signal_ids
 from secure_telemetry.model import Action, Mode, Subject
@@ -62,6 +63,16 @@ class EnrollBody(_Body):
 
 class TransferBody(_Body):
     buyer: str = _NAME
+
+
+class InviteBody(_Body):
+    username: str = _NAME
+
+
+class RedeemBody(_Body):
+    username: str = _NAME
+    code: str = Field(max_length=128)
+    password: str = Field(max_length=1024)
 
 
 MAX_REQUEST_BYTES = 65_536  # every API body is tiny; refuse anything larger before parsing
@@ -148,6 +159,10 @@ def _sample(sample: storage.Sample) -> dict[str, Any]:
 # "truncated" is true so the client can narrow the window.
 MAX_TELEMETRY_ROWS = 10_000
 
+# Redeem attempts allowed per rolling minute across all callers; the
+# unauthenticated endpoint is otherwise a free oracle for invite codes.
+REDEEM_PER_MINUTE = 10
+
 
 def create_app(
     db_path: Path,
@@ -192,6 +207,8 @@ def create_app(
             return _error(409, "conflict")
         if exc.reason == "bad_request":
             return _error(400, "bad_request")
+        if exc.reason == "too_many":
+            return _error(429, "rate_limited")
         return _error(403, "forbidden")
 
     @app.exception_handler(StarletteHTTPException)
@@ -211,6 +228,8 @@ def create_app(
     async def internal_error(_request: Request, exc: Exception) -> JSONResponse:
         log.error("API request failed (%s)", type(exc).__name__)
         return _error(500, "internal")
+
+    redeem_times: collections.deque[float] = collections.deque()
 
     @app.post("/v1/auth/login")
     def login(body: LoginBody, conn: Any = Depends(connection)) -> dict[str, str]:
@@ -430,6 +449,45 @@ def create_app(
     ) -> Response:
         ownership.cancel_transfer(conn, identity[0], transfer_id, clock())
         return Response(status_code=204)
+
+    @app.get("/v1/me")
+    def me(
+        identity: tuple[Subject, str] = Depends(authenticated),
+        conn: Any = Depends(connection),
+    ) -> dict[str, Any]:
+        return roles.describe(conn, identity[0], clock())
+
+    @app.get("/v1/assets/{asset_id}/access")
+    def access(
+        asset_id: str,
+        identity: tuple[Subject, str] = Depends(authenticated),
+        conn: Any = Depends(connection),
+    ) -> dict[str, Any]:
+        return roles.asset_access(conn, identity[0], asset_id, clock())
+
+    @app.post("/v1/invites", status_code=201)
+    def create_invite(
+        body: InviteBody,
+        identity: tuple[Subject, str] = Depends(authenticated),
+        conn: Any = Depends(connection),
+    ) -> dict[str, Any]:
+        code, expires = invites.create_invite(conn, identity[0], body.username, clock())
+        return {"username": body.username, "code": code, "expires": expires}
+
+    @app.post("/v1/auth/redeem-invite", status_code=201)
+    def redeem(
+        body: RedeemBody,
+        conn: Any = Depends(connection),
+    ) -> dict[str, str]:
+        now = clock()
+        while redeem_times and redeem_times[0] < now - 60:
+            redeem_times.popleft()
+        if len(redeem_times) >= REDEEM_PER_MINUTE:
+            raise HTTPException(429)
+        redeem_times.append(now)
+        return {
+            "otpauth": invites.redeem_invite(conn, body.username, body.code, body.password, clock())
+        }
 
     @app.get("/v1/assets/{asset_id}/audit")
     def audit(

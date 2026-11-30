@@ -5,6 +5,7 @@
         "additionalProperties": false,
         "properties": {
           "code": {
+            "maxLength": 128,
             "title": "Code",
             "type": "string"
           }
@@ -19,6 +20,7 @@
         "additionalProperties": false,
         "properties": {
           "grantee": {
+            "maxLength": 64,
             "title": "Grantee",
             "type": "string"
           },
@@ -41,6 +43,7 @@
           },
           "signals": {
             "items": {
+              "maxLength": 64,
               "type": "string"
             },
             "maxItems": 20,
@@ -71,14 +74,31 @@
         "title": "HTTPValidationError",
         "type": "object"
       },
+      "InviteBody": {
+        "additionalProperties": false,
+        "properties": {
+          "username": {
+            "maxLength": 64,
+            "title": "Username",
+            "type": "string"
+          }
+        },
+        "required": [
+          "username"
+        ],
+        "title": "InviteBody",
+        "type": "object"
+      },
       "LoginBody": {
         "additionalProperties": false,
         "properties": {
           "password": {
+            "maxLength": 1024,
             "title": "Password",
             "type": "string"
           },
           "username": {
+            "maxLength": 64,
             "title": "Username",
             "type": "string"
           }
@@ -94,10 +114,12 @@
         "additionalProperties": false,
         "properties": {
           "code": {
+            "maxLength": 16,
             "title": "Code",
             "type": "string"
           },
           "mfa_token": {
+            "maxLength": 128,
             "title": "Mfa Token",
             "type": "string"
           }
@@ -113,6 +135,7 @@
         "additionalProperties": false,
         "properties": {
           "code": {
+            "maxLength": 16,
             "title": "Code",
             "type": "string"
           }
@@ -123,10 +146,38 @@
         "title": "ReauthBody",
         "type": "object"
       },
+      "RedeemBody": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "maxLength": 128,
+            "title": "Code",
+            "type": "string"
+          },
+          "password": {
+            "maxLength": 1024,
+            "title": "Password",
+            "type": "string"
+          },
+          "username": {
+            "maxLength": 64,
+            "title": "Username",
+            "type": "string"
+          }
+        },
+        "required": [
+          "username",
+          "code",
+          "password"
+        ],
+        "title": "RedeemBody",
+        "type": "object"
+      },
       "TransferBody": {
         "additionalProperties": false,
         "properties": {
           "buyer": {
+            "maxLength": 64,
             "title": "Buyer",
             "type": "string"
           }
@@ -185,6 +236,63 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/v1/assets/{asset_id}/access": {
+      "get": {
+        "operationId": "access_v1_assets__asset_id__access_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "asset_id",
+            "required": true,
+            "schema": {
+              "title": "Asset Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Access V1 Assets  Asset Id  Access Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Access"
+      }
+    },
     "/v1/assets/{asset_id}/audit": {
       "get": {
         "operationId": "audit_v1_assets__asset_id__audit_get",
@@ -897,6 +1005,154 @@
           }
         },
         "summary": "Reauth"
+      }
+    },
+    "/v1/auth/redeem-invite": {
+      "post": {
+        "operationId": "redeem_v1_auth_redeem_invite_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RedeemBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "title": "Response Redeem V1 Auth Redeem Invite Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Redeem"
+      }
+    },
+    "/v1/invites": {
+      "post": {
+        "operationId": "create_invite_v1_invites_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InviteBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Create Invite V1 Invites Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Create Invite"
+      }
+    },
+    "/v1/me": {
+      "get": {
+        "operationId": "me_v1_me_get",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Me V1 Me Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Me"
       }
     },
     "/v1/transfers/{transfer_id}/accept": {
