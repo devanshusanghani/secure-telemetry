@@ -3,8 +3,8 @@
 #   source tools/demo_env.sh           # daily-server: you type passwords, TOTP codes, the enrollment code
 #   source tools/demo_env.sh --local   # laptop (Option A): read from ~/st-local/credentials,
 #                                      # made by "bash tools/local_stack.sh setup --auto"
-#                                      # Daniel on his own PC: ssh -N -L 9443:127.0.0.1:9443
-#                                      # daily-server, then ST_CA=~/st-ca.pem source tools/demo_env.sh
+#   Another PC (all in WSL): ssh -N -o ExitOnForwardFailure=yes -L 9443:127.0.0.1:9443 \
+#     <login>@daily-server.research.colostate.edu   then   ST_CA=~/st-ca.pem source tools/demo_env.sh
 #
 # Passwords, codes and tokens live only in shell variables and reach curl on
 # stdin (-K -), never on a command line another user could see with ps.

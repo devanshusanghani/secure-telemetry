@@ -203,8 +203,11 @@ def add(a: argparse.Namespace) -> None:
         data = json.loads(sys.stdin.read())
     except json.JSONDecodeError as err:
         die(f"stdin is not one JSON object: {err}")
-    if not isinstance(data, dict) or any(f not in data for f in ("password", "otpauth", "org")):
-        die('stdin must be one JSON object with "password", "otpauth" and "org"')
+    fields = ("password", "otpauth", "org")
+    if not isinstance(data, dict) or not all(
+        isinstance(data.get(f), str) and data[f] for f in fields
+    ):
+        die('stdin must be one JSON object with non-empty strings "password", "otpauth", "org"')
     doc = _load(a.out)
     if any(acc["username"] == a.user for acc in doc["accounts"]):
         die(f"{a.user} is already in {a.out}/credentials.json")

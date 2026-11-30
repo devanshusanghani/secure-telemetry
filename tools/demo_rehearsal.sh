@@ -83,8 +83,13 @@ expect 200 "buyer reads (new epoch only)" call "$BUYER" GET "/assets/A-S01/telem
 expect 200 "buyer reads this epoch's audit" call "$BUYER" GET /assets/A-S01/audit
 
 echo "== §7 Spoofing on the bus"
-# the gateway logs its counters every 10 s; right after `up` the first line may not exist yet
-for _ in $(seq 15); do grep -q 'health=' "$ST_LOCAL/logs/gateway-A-S01.log" 2>/dev/null && break; sleep 1; done
+# the gateway logs its counters every 10 s; right after `up` there may be no line yet, or
+# one from before the first SA 0x27 frame, so wait (up to 25 s) for the condition itself
+for _ in $(seq 25); do
+  grep 'health=' "$ST_LOCAL/logs/gateway-A-S01.log" 2>/dev/null | tail -n 1 \
+    | grep -qE "'mitm_dropped': [1-9]" && break
+  sleep 1
+done
 check "gateway drops SA 0x27 frames (mitm_dropped > 0)" bash -c \
   "grep 'health=' '$ST_LOCAL/logs/gateway-A-S01.log' | tail -n 1 | grep -qE \"'mitm_dropped': [1-9]\""
 
@@ -102,7 +107,7 @@ check "buyer1 starts with no vehicle" grep -q '"vehicles":\[\]' <<<"$ME1"
 reauth "$BUYER" buyer >/dev/null
 TID2=$(offer "$BUYER" buyer1 2>/dev/null)
 check "buyer offers A-S01 to buyer1" test -n "$TID2"
-check "buyer1 finds the offer itself in /v1/me" test "$(pending "$BUYER1")" = "$TID2"
+check "buyer1 finds the offer itself in /v1/me" test -n "$TID2" -a "$(pending "$BUYER1")" = "$TID2"
 reauth "$BUYER1" buyer1 >/dev/null
 expect 204 "buyer1 accepts" accept "$BUYER1" "$TID2"
 expect 403 "the previous owner (buyer) is cut off" call "$BUYER" GET "/assets/A-S01/latest?signal=engine_speed"
@@ -110,6 +115,7 @@ ME2=$(call "$BUYER1" GET /me)
 check "buyer1 is now the Vehicle owner" grep -q "Vehicle owner" <<<"$ME2"
 CODE2=$(invite "$BUYER1" buyer2 2>/dev/null)
 check "the new owner can invite the next buyer" test -n "$CODE2"
+reauth "$MAKER" maker >/dev/null  # fresh MFA, so the 403 is the role check, not staleness
 expect 403 "a manufacturer cannot invite" call "$MAKER" POST /invites '{"username":"sneaky1"}'
 
 echo "rehearsal: $pass passed, $fail failed"

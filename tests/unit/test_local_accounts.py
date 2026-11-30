@@ -223,3 +223,26 @@ def test_add_rejects_a_bad_link(tmp_path: Path, pki) -> None:
     r = _run(s, "add", "buyer2", stdin=json.dumps(
         {"password": INVITED_PW, "otpauth": "not-a-link", "org": "individual"}))
     assert r.returncode != 0
+
+
+def _uri() -> str:
+    return pyotp.TOTP(pyotp.random_base32()).provisioning_uri(
+        name="buyer3", issuer_name="SecureTelemetry")
+
+
+@pytest.mark.parametrize("bad", [
+    {"password": 5, "otpauth": "URI", "org": "individual"},
+    {"password": INVITED_PW, "otpauth": None, "org": "individual"},
+    {"password": "", "otpauth": "URI", "org": "individual"},
+    {"password": INVITED_PW, "otpauth": "URI", "org": ""},
+    {"password": INVITED_PW, "otpauth": "URI", "org": ["individual"]},
+])
+def test_add_rejects_wrong_types_without_a_traceback(tmp_path: Path, pki, bad) -> None:
+    """Every field must be a non-empty string; the refusal is one line (review: Fable)."""
+    s = _stack(tmp_path, pki)
+    assert _create(s).returncode == 0
+    bad = {k: (_uri() if v == "URI" else v) for k, v in bad.items()}
+    r = _run(s, "add", "buyer3", stdin=json.dumps(bad))
+    assert r.returncode != 0
+    assert "Traceback" not in r.stderr
+    assert "buyer3" not in (s["out"] / "credentials.json").read_text(encoding="utf-8")
