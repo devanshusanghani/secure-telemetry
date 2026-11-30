@@ -112,8 +112,9 @@ def asset_access(
         for r in conn.execute(
             "SELECT g.id, u.username, g.signals, g.modes, g.not_after FROM grants g "
             "JOIN users u ON u.id=g.grantee_id "
-            "WHERE g.asset_id=? AND g.epoch=? AND g.not_after>? ORDER BY g.id",
-            (asset_id, asset.epoch, now),
+            "WHERE g.asset_id=? AND g.epoch=? AND g.not_before<=? AND g.not_after>? "
+            "ORDER BY g.id",
+            (asset_id, asset.epoch, now, now),
         ).fetchall()
     ]
     pending_row = conn.execute(

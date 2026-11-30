@@ -229,3 +229,19 @@ def test_invite_and_redeem_are_audited(w) -> None:
     assert ("dealer", "invite", "allow", "ok") in [tuple(r) for r in rows]
     assert ("anonymous", "redeem_invite", "deny", "invalid_invite") in [tuple(r) for r in rows]
     assert ("customer1", "redeem_invite", "allow", "ok") in [tuple(r) for r in rows]
+
+
+@pytest.mark.unit
+def test_failed_account_creation_keeps_the_invite(w) -> None:
+    """If the account cannot be made after the code was accepted (the name was taken
+    in a race), the claim is rolled back: the invite stays unused and the denial is
+    audited (review: Fable)."""
+    conn, ids = w["conn"], w["ids"]
+    code, _ = invites.create_invite(conn, person(ids["dealer"]), "racer1", T0)
+    auth.create_user(conn, "racer1", PASSWORD, "individual")  # someone got the name first
+    with pytest.raises(ownership.Denied) as err:
+        invites.redeem_invite(conn, "racer1", code, "new-password-123", T0 + 1)
+    assert err.value.reason == "invalid_invite"
+    used = conn.execute("SELECT used FROM invites WHERE username='racer1'").fetchone()[0]
+    assert used is None
+    assert _audit(conn)[-1][1:] == ("redeem_invite", "deny", "invalid_invite")

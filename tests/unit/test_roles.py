@@ -195,3 +195,16 @@ def test_asset_access_refused_for_others(w) -> None:
     for viewer in (person(ids["service"]), person(ids["buyer"])):
         with pytest.raises(ownership.Denied):
             roles.asset_access(conn, viewer, ASSET, T0)
+
+
+@pytest.mark.unit
+def test_access_lists_only_started_grants(w) -> None:
+    """Like describe(), the access view shows a grant only once it has started
+    (review: Fable)."""
+    conn, ids = w["conn"], w["ids"]
+    ownership.create_grant(
+        conn, person(ids["owner"]), ASSET, "service",
+        ["coolant_temp"], [Mode.STORED], T0 + 3600, T0,
+    )
+    view = roles.asset_access(conn, person(ids["owner"]), ASSET, T0 - 1)
+    assert view["grants"] == []
