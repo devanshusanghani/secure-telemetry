@@ -44,15 +44,23 @@ REPO_ROOT = HERE.parents[1]
 
 _HOST_OK = re.compile(r"^(?:127\.0\.0\.1|localhost)(?::\d+)?$")
 _STATIC_OK = re.compile(r"^[a-z0-9_.-]+$")
+_SIGNAL_OK = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")  # the API's signal-name rule
+_MODES = {"stored", "live"}
 _USER_OK = re.compile(r"^[a-z0-9_.-]{3,32}$")
 _ASSET_OK = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
-_REDACT_KEYS = {"password", "code", "session", "mfa_token", "otpauth", "token"}
+_REDACT_KEYS = {"code"}  # exact (lower-case) key names
+_REDACT_PARTS = ("password", "secret", "token", "session", "otpauth", "_code")  # key substrings
+
+
+def _secret_key(key: str) -> bool:
+    k = key.lower()
+    return k in _REDACT_KEYS or any(part in k for part in _REDACT_PARTS)
 
 
 def redact(obj: Any) -> Any:
     """Recursively blank secret values so the browser timeline never shows them."""
     if isinstance(obj, dict):
-        return {k: ("***" if k in _REDACT_KEYS else redact(v)) for k, v in obj.items()}
+        return {k: ("***" if _secret_key(str(k)) else redact(v)) for k, v in obj.items()}
     if isinstance(obj, list):
         return [redact(item) for item in obj]
     return obj
@@ -88,7 +96,7 @@ def create_console(api: str, ca: str, creds: Path | None, token: str) -> FastAPI
             sys.executable, "tools/local_accounts.py",
             "--db", str(creds.parent / "telemetry.db"),
             "--db-key", str(creds.parent / "server" / "k_db.bin"),
-            "--out", str(creds), cmd, *([user] if user else []),
+            "--out", str(creds), cmd, *(["--", user] if user else []),
         ]
         # fixed argv, validated user name, no shell
         done = subprocess.run(  # noqa: S603  # nosec B603
@@ -123,8 +131,21 @@ def create_console(api: str, ca: str, creds: Path | None, token: str) -> FastAPI
                 "events": [event.as_dict() for event in handshake]}
         return step, parsed
 
+    def harden(response: Any) -> Any:
+        """No framing (clickjacking), no third-party anything, no sniffing, no referrer."""
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+        )
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        return response
+
     @app.middleware("http")
     async def guard(request: Request, call_next: Any) -> Any:
+        return harden(await _guard(request, call_next))
+
+    async def _guard(request: Request, call_next: Any) -> Any:
         host = request.headers.get("host", "")
         if not _HOST_OK.fullmatch(host):
             return JSONResponse(status_code=403, content={"error": "forbidden_host"})
@@ -134,21 +155,13 @@ def create_console(api: str, ca: str, creds: Path | None, token: str) -> FastAPI
                 return JSONResponse(status_code=403, content={"error": "bad_console_token"})
             if not request.headers.get("content-type", "").lower().startswith("application/json"):
                 return JSONResponse(status_code=415, content={"error": "json_required"})
-        response = await call_next(request)
-        # no framing (clickjacking), no third-party anything, no sniffing, no referrer
-        response.headers["X-Frame-Options"] = "DENY"
-        response.headers["Content-Security-Policy"] = (
-            "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
-        )
-        response.headers["X-Content-Type-Options"] = "nosniff"
-        response.headers["Referrer-Policy"] = "no-referrer"
-        return response
+        return await call_next(request)
 
     @app.exception_handler(RequestValidationError)
     async def invalid_body(request: Request, exc: RequestValidationError) -> JSONResponse:
         """FastAPI's default 422 repeats the rejected input (it may be a password)."""
-        detail = [{"loc": list(err.get("loc", ())), "msg": err.get("msg", "invalid")}
-                  for err in exc.errors()]
+        # only the message: the location can name a field the caller made up
+        detail = [{"msg": err.get("msg", "invalid")} for err in exc.errors()]
         return JSONResponse(status_code=422, content={"detail": detail})
 
     @app.get("/")
@@ -172,11 +185,11 @@ def create_console(api: str, ca: str, creds: Path | None, token: str) -> FastAPI
         sessions.pop(body.user, None)  # a refused re-login must not leave the old session usable
         password, code = body.password, body.code
         if creds is not None:
-            if password is None:
+            if not password:
                 password = local_accounts("password", body.user)
-            if code is None:
+            if not code:
                 code = local_accounts("code", body.user)
-        if password is None or code is None:
+        if not password or not code:
             raise HTTPException(400, "password and code are required without --creds")
         steps: list[dict[str, Any]] = []
         step, first = call("POST", "/auth/login", {},
@@ -243,10 +256,17 @@ def create_console(api: str, ca: str, creds: Path | None, token: str) -> FastAPI
             step, _ = call("POST", f"/assets/{asset()}/enroll", auth(), {"code": code})
             return step
         if action == "grant":
+            signals = args.get("signals") or ["engine_speed"]
+            modes = args.get("modes") or ["stored", "live"]
+            if (not isinstance(signals, list) or len(signals) > 32
+                    or not all(isinstance(x, str) and _SIGNAL_OK.fullmatch(x) for x in signals)):
+                raise HTTPException(400, "signals must be a list of signal names")
+            if not isinstance(modes, list) or not set(modes) <= _MODES:
+                raise HTTPException(400, "modes must be a list of: stored, live")
             payload = {
                 "grantee": username("grantee"),
-                "signals": args.get("signals") or ["engine_speed"],
-                "modes": args.get("modes") or ["stored", "live"],
+                "signals": signals,
+                "modes": modes,
                 "not_after": time.time() + 3600.0,
             }
             step, _ = call("POST", f"/assets/{asset()}/grants", auth(), payload)
@@ -265,8 +285,8 @@ def create_console(api: str, ca: str, creds: Path | None, token: str) -> FastAPI
             return {**step, "transfer_id": transfer_id}
         if action == "accept":
             tid = args.get("tid")
-            if isinstance(tid, bool) or not isinstance(tid, int):
-                raise HTTPException(400, "tid must be an integer")
+            if isinstance(tid, bool) or not isinstance(tid, int) or not 1 <= tid < 2**31:
+                raise HTTPException(400, "tid must be a transfer id (a positive integer)")
             step, _ = call("POST", f"/transfers/{tid}/accept", auth(), None)
             return step
         if action == "invite":
@@ -297,7 +317,7 @@ def create_console(api: str, ca: str, creds: Path | None, token: str) -> FastAPI
             return step
         if action == "reauth":
             code = args.get("code")
-            if code is None and creds is not None:
+            if not code and creds is not None:
                 code = local_accounts("code", body.user)
             if not isinstance(code, str) or not code:
                 raise HTTPException(400, "code required")

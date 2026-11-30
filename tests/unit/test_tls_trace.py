@@ -160,3 +160,29 @@ def test_body_and_headers_are_sent(pki) -> None:
     assert status == 200
     assert b"POST /x" in server.request_bytes
     assert b'{"a":1}' in server.request_bytes
+
+
+def test_session_tickets_are_shown(pki) -> None:
+    """CPython calls the ticket NEWSESSION_TICKET; it must not be filtered out (review: Fable)."""
+    with _HttpsServer(pki) as server:
+        _, _, events, _ = tls_trace.traced_request(
+            "GET", f"https://localhost:{server.port}/x", str(pki.ca_cert), {}, None
+        )
+    tickets = [e for e in events if e.message == "NEWSESSION_TICKET"]
+    assert tickets and all(e.direction == "server->client" for e in tickets)
+
+
+def test_only_https_urls_are_accepted(pki) -> None:
+    with pytest.raises(ValueError):
+        tls_trace.traced_request("GET", "http://localhost:1/x", str(pki.ca_cert), {}, None)
+    with pytest.raises(ValueError):
+        tls_trace.traced_request("GET", "https:///x", str(pki.ca_cert), {}, None)
+
+
+def test_empty_path_becomes_root(pki) -> None:
+    with _HttpsServer(pki) as server:
+        status, _, _, _ = tls_trace.traced_request(
+            "GET", f"https://localhost:{server.port}?a=1", str(pki.ca_cert), {}, None
+        )
+    assert status == 200
+    assert server.request_bytes.startswith(b"GET /?a=1 HTTP/1.1")

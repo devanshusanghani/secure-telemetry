@@ -10,7 +10,8 @@ function post(path, body) {
       "x-console-token": TOKEN,
     },
     body: JSON.stringify(body),
-  }).then((response) => response.json());
+  }).then((response) =>
+    response.json().catch(() => ({ detail: `HTTP ${response.status} (not JSON)` })));
 }
 
 function addText(parent, className, text) {
@@ -99,6 +100,11 @@ function statusReason(status) {
   return reasons[status] || "";
 }
 
+function rawValue(panel, name) {  // untrimmed: a password may start or end with a space
+  const input = panel.querySelector(`[name="${name}"]`);
+  return input ? input.value : "";
+}
+
 function inputValue(panel, name) {
   const input = panel.querySelector(`[name="${name}"]`);
   return input ? input.value.trim() : "";
@@ -159,15 +165,15 @@ document.addEventListener("click", async (event) => {
     if (action === "login") {
       // typed only on daily-server (via the SSH tunnel); locally the console fills them in
       const login = { user };
-      const password = inputValue(panel, "password");
+      const password = rawValue(panel, "password");
       const otp = inputValue(panel, "otp");
       if (password) login.password = password;
       if (otp) login.code = otp;
-      const result = await post("/c/login", login);
-      for (const name of ["password", "otp"]) {
+      for (const name of ["password", "otp"]) {  // cleared before sending, whatever happens next
         const field = panel.querySelector(`[name="${name}"]`);
         if (field) field.value = "";
       }
+      const result = await post("/c/login", login);
       if (result.detail) { setStatus(panel, `refused: ${detailText(result.detail)}`); return; }
       (result.steps || []).forEach((step, index) => renderStep(panel, step, `login ${index + 1}`));
       setStatus(panel, result.ok ? `logged in as ${user}` : "login failed");
@@ -185,7 +191,9 @@ document.addEventListener("click", async (event) => {
     if (action === "invite" && step.secret_for_handoff) {
       showInviteHandoff(panel, args.other, String(step.secret_for_handoff));
     }
-    setStatus(panel, step.note || `${action} complete`);
+    const ok = step.status >= 200 && step.status < 300;
+    setStatus(panel, step.note
+      || (ok ? `${action} complete` : `${action}: ${step.status} ${statusReason(step.status)}`));
   } catch (error) {
     setStatus(panel, `error: ${error.message}`);
   } finally {

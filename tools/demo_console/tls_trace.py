@@ -10,7 +10,7 @@ so certificates, keys and request bodies are never captured.
     from tls_trace import traced_request
     status, body, events, info = traced_request("GET", url, ca_file, {}, None)
 
-``events`` lists the handshake in order (CLIENT_HELLO ... NEW_SESSION_TICKET)
+``events`` lists the handshake in order (CLIENT_HELLO ... NEWSESSION_TICKET)
 with direction, size and milliseconds since the call started; ``info`` holds
 the verified server identity (subject, SAN, issuer, not_after, SHA-256 of the
 DER certificate). A bad CA fails inside connect() as ssl.SSLError.
@@ -27,7 +27,7 @@ from typing import Any, cast
 from urllib.parse import urlsplit
 
 _SHOWN = {"CLIENT_HELLO", "SERVER_HELLO", "ENCRYPTED_EXTENSIONS", "CERTIFICATE",
-          "CERTIFICATE_VERIFY", "FINISHED", "NEW_SESSION_TICKET"}
+          "CERTIFICATE_VERIFY", "FINISHED", "NEWSESSION_TICKET"}  # CPython's names
 
 
 @dataclass(frozen=True)
@@ -59,8 +59,10 @@ def traced_request(
     """
     parts = urlsplit(url)
     host = parts.hostname or ""
+    if parts.scheme != "https" or not host:
+        raise ValueError(f"not an https URL with a host: {url!r}")
     port = parts.port or 443
-    path = parts.path + (f"?{parts.query}" if parts.query else "")
+    path = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
     ctx = ssl.create_default_context(cafile=ca)
     ctx.minimum_version = ssl.TLSVersion.TLSv1_3
     events: list[TlsEvent] = []

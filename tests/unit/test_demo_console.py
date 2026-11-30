@@ -141,7 +141,7 @@ def test_page_and_script_agree() -> None:
     static = ROOT / "tools" / "demo_console" / "static"
     script = (static / "app.js").read_text(encoding="utf-8")
     server = (ROOT / "tools" / "demo_console" / "app.py").read_text(encoding="utf-8")
-    wanted = set(re.findall(r'inputValue\(\w+, "(\w+)"\)', script))
+    wanted = set(re.findall(r'(?:inputValue|rawValue)\(\w+, "(\w+)"\)', script))
     wanted |= set(re.findall(r"""querySelector\('\[name="(\w+)"\]'\)""", script))
     known = set(re.findall(r'action == "(\w+)"', server)) | {"login"}
 
@@ -292,3 +292,63 @@ def test_failed_relogin_drops_the_old_session(local) -> None:
     )
     assert me.status_code == 400
     assert "not logged in" in me.json()["detail"]
+
+
+def test_user_names_cannot_become_options(local) -> None:
+    """A name like "--help" must reach local_accounts.py as a name, not an option
+    (review: Fable)."""
+    client, rec = local
+    client.post("/c/login", json={"user": "--help"}, headers=TOKEN_HEADERS)
+    for argv, _ in rec.accounts:
+        if "--help" in argv:
+            assert argv[argv.index("--help") - 1] == "--"
+
+
+def test_redaction_ignores_case_and_catches_variants() -> None:
+    out = console.redact({"Password": "a", "session_token": "b", "invite_code": "c",
+                          "client_secret": "d", "transfer_id": 7})
+    assert out == {"Password": "***", "session_token": "***", "invite_code": "***",
+                   "client_secret": "***", "transfer_id": 7}
+
+
+def test_guard_refusals_carry_the_frame_headers(client: TestClient) -> None:
+    refused = client.post("/c/do", json={"user": "owner", "action": "me", "args": {}})
+    assert refused.status_code == 403
+    assert refused.headers.get("x-frame-options") == "DENY"
+
+
+def test_validation_errors_do_not_echo_field_names(client: TestClient) -> None:
+    response = client.post(
+        "/c/login", json={"user": "owner", "chosen_by_caller": 1}, headers=TOKEN_HEADERS
+    )
+    assert response.status_code == 422
+    assert "chosen_by_caller" not in response.text
+
+
+@pytest.mark.parametrize(
+    ("action", "args"),
+    [
+        ("grant", {"asset": "A-S01", "grantee": "service", "signals": "engine_speed"}),
+        ("grant", {"asset": "A-S01", "grantee": "service", "signals": ["bad name!"]}),
+        ("grant", {"asset": "A-S01", "grantee": "service", "modes": ["write"]}),
+        ("accept", {"tid": 0}),
+        ("accept", {"tid": -1}),
+    ],
+)
+def test_more_bad_arguments_are_400(client: TestClient, action: str, args: dict[str, Any]) -> None:
+    """Checked in the console before anything is sent (review: Fable)."""
+    response = client.post(
+        "/c/do", json={"user": "owner", "action": action, "args": args}, headers=TOKEN_HEADERS
+    )
+    assert response.status_code == 400
+    assert "not logged in" not in response.json()["detail"]
+
+
+def test_blank_password_uses_the_local_store(local) -> None:
+    client, rec = local
+    before = len(rec.accounts)
+    client.post("/c/login", json={"user": "owner", "password": "", "code": ""},
+                headers=TOKEN_HEADERS)
+    asked = [argv for argv, _ in rec.accounts[before:]]
+    assert any("password" in argv for argv in asked)
+    assert any("code" in argv for argv in asked)
