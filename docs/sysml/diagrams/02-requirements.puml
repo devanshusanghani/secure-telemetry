@@ -1,0 +1,154 @@
+@startuml 02-requirements
+' Requirement traceability (docs/sysml/02-requirements.sysml + 07-verification.sysml)
+skinparam monochrome true
+skinparam shadowing false
+skinparam rectangle {
+  BackgroundColor White
+  BorderColor Black
+}
+skinparam package {
+  BackgroundColor White
+  BorderColor Black
+}
+skinparam arrowThickness 1
+
+left to right direction
+
+' ---------------- satisfying design elements (view 3)
+package "Satisfying parts\n(design elements)" {
+  rectangle "TLS 1.3 contexts\n(tls.py, api_main.py)" as P_tls
+  rectangle "IngestServer :8443\n(ingest_server.py)" as P_ing
+  rectangle "AccessPolicyFile\n(policy.py) + offline CA" as P_pol
+  rectangle "ReaderApi :9443\n(api.py)" as P_api
+  rectangle "PDP decide()\n(pdp.py)" as P_pdp
+  rectangle "OwnershipService\n(ownership.py)" as P_own
+  rectangle "AuthService\n(auth.py)" as P_auth
+  rectangle "EncryptedStore\nSQLCipher + SampleCipher" as P_store
+  rectangle "Gateway: sources,\npipeline, uplink" as P_gw
+  rectangle "SignalCatalog\n(j1939/catalog.py)" as P_cat
+  rectangle "AuditLog\n(append-only)" as P_aud
+  rectangle "KeyFileChecks +\nsecrets hygiene" as P_keys
+}
+
+' ---------------- requirements (EARS text shortened; full text in .sysml)
+package "Requirements (docs/sysml/02-requirements.sysml)" {
+  rectangle "STR-001\nTLS 1.3 only" as STR001 <<requirement>>
+  rectangle "STR-002\nmTLS ingest,\ncert->asset binding" as STR002 <<requirement>>
+  rectangle "STR-003\nDeny-by-default\ndecide(), fail closed" as STR003 <<requirement>>
+  rectangle "STR-004\nAuth != authz\n(org labels grant nothing)" as STR004 <<requirement>>
+  rectangle "STR-005\nFresh MFA <= 300 s\nfor sensitive actions" as STR005 <<requirement>>
+  rectangle "STR-006\nEpoch-bound grants\nand reads" as STR006 <<requirement>>
+  rectangle "STR-007\nAtomic transfer\n(BEGIN IMMEDIATE)" as STR007 <<requirement>>
+  rectangle "STR-008\nEnrollment code:\none-time, hashed, 24 h" as STR008 <<requirement>>
+  rectangle "STR-009\nEncrypted at rest\nSQLCipher + AAD" as STR009 <<requirement>>
+  rectangle "STR-010\nPassive CAN only\n(read-only key, no writes)" as STR010 <<requirement>>
+  rectangle "STR-011\nSA 0x27 dropped\nbefore decoding" as STR011 <<requirement>>
+  rectangle "STR-012\nJ1939 validity rule,\none SA per signal" as STR012 <<requirement>>
+  rectangle "STR-013\nNo secrets in repo\n(CA offline, 0600 keys)" as STR013 <<requirement>>
+  rectangle "STR-014\nUniform errors\n{\"error\": code}" as STR014 <<requirement>>
+  rectangle "STR-015\nAudit append-only,\nevery attempt" as STR015 <<requirement>>
+  rectangle "STR-016\nReplay protection\n(seq strictly increasing)" as STR016 <<requirement>>
+  rectangle "STR-017\nTime window\n[receipt-300s, +30s]" as STR017 <<requirement>>
+  rectangle "STR-018\nRate limits\n(lockout, 429, 413)" as STR018 <<requirement>>
+}
+
+' ---------------- verification tiers (view 7; full node ids there)
+package "Verification (pytest node ids in 07-verification.sysml)" {
+  rectangle "unit\ntests/unit/*" as V_unit <<verification>>
+  rectangle "integration\ntests/integration/*" as V_int <<verification>>
+  rectangle "regression D1-D4\ntests/regression/*" as V_reg <<verification>>
+  rectangle "acceptance\ntests/acceptance/*" as V_acc <<verification>>
+  rectangle "chaos\ntests/chaos/*" as V_chaos <<verification>>
+  rectangle "conformance\ntests/conformance/*" as V_conf <<verification>>
+}
+
+' ---------------- satisfy links (part -> requirement)
+P_tls --> STR001
+P_ing --> STR001
+P_gw --> STR001
+P_ing --> STR002
+P_pol --> STR002
+P_pdp --> STR003
+P_api --> STR003
+P_pdp --> STR004
+P_api --> STR004
+P_own --> STR004
+P_auth --> STR005
+P_pdp --> STR005
+P_pdp --> STR006
+P_store --> STR006
+P_own --> STR007
+P_store --> STR007
+P_own --> STR008
+P_store --> STR009
+P_gw --> STR010
+P_gw --> STR011
+P_gw --> STR012
+P_cat --> STR012
+P_keys --> STR013
+P_pol --> STR013
+P_ing --> STR014
+P_api --> STR014
+P_aud --> STR015
+P_own --> STR015
+P_ing --> STR016
+P_gw --> STR016
+P_ing --> STR017
+P_gw --> STR017
+P_own --> STR017
+P_ing --> STR018
+P_auth --> STR018
+
+' ---------------- verify links (requirement -> test tier)
+STR001 --> V_unit
+STR001 --> V_int
+STR002 --> V_unit
+STR002 --> V_int
+STR002 --> V_reg
+STR003 --> V_unit
+STR003 --> V_int
+STR004 --> V_unit
+STR004 --> V_int
+STR004 --> V_acc
+STR005 --> V_unit
+STR005 --> V_acc
+STR006 --> V_unit
+STR006 --> V_int
+STR006 --> V_reg
+STR006 --> V_acc
+STR007 --> V_unit
+STR007 --> V_acc
+STR007 --> V_chaos
+STR008 --> V_unit
+STR008 --> V_int
+STR009 --> V_unit
+STR009 --> V_reg
+STR010 --> V_unit
+STR010 --> V_int
+STR010 --> V_chaos
+STR011 --> V_unit
+STR012 --> V_unit
+STR013 --> V_unit
+STR013 --> V_reg
+STR014 --> V_unit
+STR014 --> V_int
+STR014 --> V_conf
+STR015 --> V_unit
+STR015 --> V_int
+STR016 --> V_int
+STR016 --> V_reg
+STR016 --> V_chaos
+STR017 --> V_unit
+STR017 --> V_int
+STR017 --> V_reg
+STR017 --> V_chaos
+STR018 --> V_unit
+STR018 --> V_int
+
+note bottom of STR003
+  Example verify rows (full set in view 7):
+  tests/unit/test_pdp_table.py::test_decision_table
+  tests/unit/test_pdp_table.py::test_exception_inside_decide_is_indeterminate
+  tests/acceptance/test_stakeholder_scenarios.py::test_acc_dealer_cannot_take_over
+end note
+@enduml

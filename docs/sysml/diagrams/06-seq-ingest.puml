@@ -1,0 +1,60 @@
+@startuml 06-seq-ingest
+' Sequence: mTLS ingest (docs/sysml/06-sequences.sysml MtlsIngest)
+skinparam monochrome true
+skinparam shadowing false
+skinparam sequence {
+  ActorBackgroundColor White
+  ActorBorderColor Black
+  LifeLineBorderColor Black
+  ParticipantBackgroundColor White
+  ParticipantBorderColor Black
+  ArrowColor Black
+}
+
+title mTLS ingest — gateway A-ENG-45 -> daily-server :8443 (happy path + replays)
+
+participant "Gateway\n(gatewayAEng45, uid tgw)" as GW
+participant "IngestServer\n:8443 TLS 1.3" as ING
+participant "AccessPolicyFile\n(policy.py)" as POL
+participant "PDP\ndecide()" as PDP
+participant "EncryptedStore\nSQLCipher + SampleCipher" as DB
+participant "AuditLog" as AUD
+
+GW -> ING : TLS 1.3 handshake (CERT_REQUIRED,\nhandshake in worker thread, 5 s timeout)
+ING -> POL : sha256(DER cert) lookup
+POL --> ING : identity {publish, health, asset: A-ENG-45}
+note over ING : unlisted / untrusted cert ->\n403 {"error":"forbidden"} (end)
+
+GW -> ING : POST /v1/ingest\n{asset_id, seq, samples:[{signal, ts, value}]}
+note over ING : token bucket empty -> 429 rate_limited\nContent-Length > 1 MiB -> 413 too_large\nbad shape / unknown signal -> 400 bad_request\nany ts outside [receipt-300s, +30s] -> 400
+
+ING -> PDP : decide(gateway, ingest, asset)
+PDP --> ING : allow "ok"\n(cert asset == body asset)
+note over ING,PDP : mismatch -> deny "wrong_asset"\n-> 403, audited
+
+ING -> DB : BEGIN IMMEDIATE\nSELECT last_seq FROM ingest_seq
+alt seq <= last_seq (replay)
+  ING -> AUD : deny, reason "replay"
+  ING --> GW : **409 {"error":"conflict"}**
+else seq strictly greater
+  ING -> DB : advance ingest_seq, commit
+  ING -> DB : epoch_at(asset, ts) -> epoch n\nseal each sample AES-256-GCM\nAAD asset|epoch|signal|seq|ts\ninsert rows (one transaction)
+  ING -> AUD : (denials also audited)
+  ING --> GW : **201 {"stored": n}**
+end
+
+alt status 400 / 413
+  GW -> GW : pop batch (rejected: never retried)
+else status 403 / 409 / 429 / 5xx
+  GW -> GW : keep batch, retry later (counted)
+else status 201
+  GW -> GW : pop batch (sent)
+end
+
+note over GW,ING
+  tests/integration/test_ingest.py::test_seq_replay_409,
+  test_publish_for_other_asset_403, test_plaintext_refused,
+  test_rate_limit_429; tests/integration/test_gateway_to_ingest.py::
+  test_uplink_delivers_to_ingest
+end note
+@enduml

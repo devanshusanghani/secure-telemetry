@@ -1,0 +1,124 @@
+@startuml 03-structure
+' Internal block view: parts, ports, links, trust boundaries (docs/sysml/03-structure.sysml)
+skinparam monochrome true
+skinparam shadowing false
+skinparam rectangle {
+  BackgroundColor White
+  BorderColor Black
+}
+skinparam component {
+  BackgroundColor White
+  BorderColor Black
+}
+skinparam database {
+  BackgroundColor White
+  BorderColor Black
+}
+skinparam interface {
+  BackgroundColor White
+  BorderColor Black
+}
+skinparam package {
+  BackgroundColor White
+  BorderColor Black
+}
+
+' ---------------- trust boundary TB0: asset / board zone ----------------
+package "TB0 — asset / lab board zone (strictly passive: listen only)" {
+  rectangle "A-ENG-45\nbeacon_4 can0\nengine SA 0x00, retarder 0x0F" as A45
+  rectangle "A-DET-46\nbeacon_46 can0\nDetroit SA 0x00" as A46
+  rectangle "A-BRK-51\nbeaglebone can1\nBendix SA 0x0B" as A51
+  rectangle "A-S01 (replay)\ncan1 J1939 + can0 cluster\nMITM device at SA 0x27" as AS01
+  interface "candump stream\nssh alias: candump -L <iface>\n(restricted authorized_keys key)" as CAN45
+  interface "candump stream\n(same restricted-key pattern)" as CAN46
+  interface "candump stream\n(same restricted-key pattern)" as CAN51
+  interface "replay log\ntests/fixtures/s01_excerpt.log\n(wall-clock rebased)" as REPLAY
+  A45 -[#000]- CAN45
+  A46 -[#000]- CAN46
+  A51 -[#000]- CAN51
+  AS01 -[#000]- REPLAY
+}
+
+' ---------------- trust boundary TB1: daily-server host ----------------
+package "TB1 — daily-server host (192.168.1.1, CSU VPN; jump host for 192.168.1.0/26)" {
+  [gateway A-ENG-45\n(uid tgw)\nsource -> pipeline -> uplink] as GW45
+  [gateway A-DET-46] as GW46
+  [gateway A-BRK-51] as GW51
+  [gateway A-S01\n(LogReplaySource)] as GWS01
+
+  rectangle "telemetry server (uid tsrv)\nkeys /etc/secure-telemetry/server/* (0600)" {
+    [IngestServer\nstdlib, hardened\nhandshake in worker thread] as ING
+    [ReaderApi\nFastAPI + uvicorn\nTLS 1.3 only] as API
+    [PolicyDecisionPoint\ndecide()\nsubject x action x asset\nx epoch x grant x signal] as PDP
+    [OwnershipService\nenroll/grant/revoke\noffer/cancel/accept] as OWN
+    [AuthService\nArgon2id + TOTP\nsessions hashed] as AUTH
+    database "EncryptedStore\nSQLCipher (K_db)\nsamples envelope (K_row)\nAAD asset|epoch|signal|seq|ts" as DB
+    [AuditLog\nappend-only table] as AUD
+    [AccessPolicyFile\nfingerprint -> asset] as POL
+    [KeyFileChecks\n3 distinct keys, 0600] as KFC
+  }
+  [ProvisioningCli\nbootstrap-admin,\ncreate-user, register-asset] as CLI
+
+  interface "mtls :8443\nTLS 1.3 CERT_REQUIRED\nPOST /v1/ingest" as INGPORT
+  interface "tls :9443\nTLS 1.3 server-auth\nBearer session" as APIPORT
+  ING -[#000]- INGPORT
+  API -[#000]- APIPORT
+}
+
+' ---------------- trust boundary TB2: campus / VPN clients ----------------
+package "TB2 — campus / VPN clients (instructor vantage; SSH jump to daily-server)" {
+  [OwnerClient] as C1
+  [ServiceClient] as C2
+  [ManufacturerClient] as C3
+  [DealerClient] as C4
+  [BuyerClient] as C5
+}
+
+' ---------------- PKI (offline zone) ----------------
+package "PKI — offline (team machines; CA key never on daily-server)" {
+  [Offline CA\nmake_ca.py] as CA
+  [server cert\nSAN daily-server.research.colostate.edu,\nlocalhost, 127.0.0.1, 192.168.1.1] as SCERT
+  [gateway certs\nSAN urn:secure-telemetry:gateway:<name>\nclientAuth only] as GCERT
+}
+
+' ---------------- links across boundaries ----------------
+CAN45 -[#000]-> GW45 : frames (SSH, read-only)
+CAN46 -[#000]-> GW46 : frames (SSH, read-only)
+CAN51 -[#000]-> GW51 : frames (SSH, read-only)
+REPLAY -[#000]-> GWS01 : frames (same pipeline)
+
+GW45 -[#000]-> INGPORT : mTLS batch {asset_id, seq, samples}
+GW46 -[#000]-> INGPORT : mTLS batch
+GW51 -[#000]-> INGPORT : mTLS batch
+GWS01 -[#000]-> INGPORT : mTLS batch
+
+C1 -[#000]-> APIPORT
+C2 -[#000]-> APIPORT
+C3 -[#000]-> APIPORT
+C4 -[#000]-> APIPORT
+C5 -[#000]-> APIPORT
+
+ING ..> PDP : decide(gateway, ingest)
+API ..> PDP : decide(subject, action, ...)
+PDP ..> OWN : load_decision_inputs / epochs
+OWN ..> DB
+AUTH ..> DB
+ING ..> POL : fingerprint lookup
+ING ..> DB : seal + store (write lock)
+API ..> DB : open rows (epoch filter)
+OWN ..> AUD : one row per attempt
+CLI ..> AUTH : bootstrap-admin (password + TOTP)
+CLI ..> POL : register-asset writes policy
+CA ..> SCERT
+CA ..> GCERT
+
+note bottom of DB
+  Two layers at rest: SQLCipher encrypts every page (K_db);
+  each sample value is additionally AES-256-GCM sealed under K_row
+  with AAD binding asset|epoch|signal|seq|capture_ts (defect D3 fix).
+end note
+note right of INGPORT
+  201 stored | 400 bad_request | 403 forbidden
+  409 conflict (replayed seq) | 413 too_large | 429 rate_limited
+end note
+@enduml

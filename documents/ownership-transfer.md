@@ -95,7 +95,7 @@ the result later.
 ## Integration handoff
 
 - **Authentication (1.5):** implement the injected `AuthenticationAuthority`
-  contract in [ownership.py](../secure_telemetry/ownership.py). Verify identity,
+  contract in [device_ownership.py](../secure_telemetry/device_ownership.py). Verify identity,
   asset, and operation scope at session creation and consumption; resolve
   successor eligibility. Calls must fail explicitly when unavailable. Never
   trust client MFA flags. A remote implementation should return a verifiable,
@@ -113,7 +113,9 @@ the result later.
   requirements.
 
 The Python ownership API is an in-process prototype, not public HTTP wiring or
-a deployed remote protocol. See [device-side integration details](../secure_telemetry/ownership.py).
+a deployed remote protocol. See [device-side integration details](../secure_telemetry/device_ownership.py).
+The server-side module `secure_telemetry/ownership.py` is the authority used by
+the deployed API; this device-side service is not wired to any endpoint yet.
 
 ## Render diagrams
 

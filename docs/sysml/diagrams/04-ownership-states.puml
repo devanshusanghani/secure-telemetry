@@ -1,0 +1,48 @@
+@startuml 04-ownership-states
+' Ownership lifecycle state machine (docs/sysml/04-states.sysml OwnershipLifecycle)
+skinparam monochrome true
+skinparam shadowing false
+skinparam state {
+  BackgroundColor White
+  BorderColor Black
+}
+
+[*] --> Registered : admin register_asset()\nenrollment code issued\n(>=128-bit, hashed, 24 h)
+
+state "Registered\nowner_id = NULL\nepoch = 0" as Registered
+state "Owned (epoch n)\nowner set\nepochs row started_at" as Owned
+state "TransferPending\none pending offer\nfrom owner -> named buyer\nbound to epoch n, 24 h" as Pending
+
+Registered --> Owned : enroll(code) valid,\nasset unowned, fresh MFA\nowner := claimant, epoch := 1\ncode consumed (hash NULL)
+Registered --> Registered : admin re-issues code\n(only while unowned)
+
+Owned --> Pending : owner offers\n(fresh MFA, names buyer)\n409 if one pending exists
+
+Pending --> Owned : owner cancels\n(offer -> cancelled)
+Pending --> Owned : offer expires\nafter 24 h (-> expired)
+Pending --> Owned : named buyer accepts\n(fresh MFA)\n**epoch := n+1, grants deleted**\nowner := buyer, offer accepted\n(one BEGIN IMMEDIATE tx)
+
+Owned --> [*] : (asset never un-enrolls)
+
+Owned --> Owned : owner reads / grants\nalways at current epoch n
+
+note right of Pending
+  Competing offers, replayed accepts, accept by
+  the wrong account, accept after cancel and
+  accept with stale MFA are all denied:
+  tests/unit/test_ownership.py::test_accept_*,
+  tests/chaos/test_transfer_race.py::test_two_threads_accept_one_wins
+end note
+note right of Owned
+  After accept, the old owner and every old
+  grantee are denied immediately: grants were
+  deleted and grant.epoch != asset.epoch.
+  tests/acceptance/...::test_acc_transfer_cuts_off_old_parties
+end note
+note left of Registered
+  An admin can never touch an owned asset
+  (Kia lesson): decide() -> "already_enrolled".
+  tests/unit/test_ownership.py::
+  test_admin_cannot_enroll_or_reenroll_owned_asset
+end note
+@enduml

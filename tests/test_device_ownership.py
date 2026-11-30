@@ -4,7 +4,11 @@ import secrets
 
 import pytest
 
-from secure_telemetry.ownership import DeviceOwnershipService, OwnershipError, VerifiedIdentity
+from secure_telemetry.device_ownership import (
+    DeviceOwnershipService,
+    OwnershipError,
+    VerifiedIdentity,
+)
 from secure_telemetry.ownership_storage import OwnershipTransaction
 
 

@@ -1,0 +1,90 @@
+@startuml 01-context
+' SysML-style context view: actors and use cases (docs/sysml/01-context.sysml)
+skinparam monochrome true
+skinparam shadowing false
+skinparam actorStyle awesome
+skinparam usecase {
+  BackgroundColor White
+  BorderColor Black
+}
+skinparam rectangle {
+  BackgroundColor White
+  BorderColor Black
+}
+
+left to right direction
+
+actor "Owner" as Owner
+actor "ServiceProvider" as Service
+actor "Manufacturer" as Manu
+actor "Dealer" as Dealer
+actor "Buyer" as Buyer
+actor "ProvisioningAdmin" as Admin
+actor "Gateway\n(machine, mTLS)" as GW
+actor "Attacker" as Atk
+
+rectangle "Secure Telemetry\ndaily-server (TB1) + gateways" {
+  usecase "ReadStoredTelemetry\nGET /telemetry" as UC1
+  usecase "ReadLiveTelemetry\nGET /latest" as UC2
+  usecase "GrantScopedAccess\nPOST /grants" as UC3
+  usecase "RevokeAccess\nDELETE /grants/{id}" as UC4
+  usecase "EnrollAsset\nPOST /enroll (code)" as UC5
+  usecase "OfferTransfer\nPOST /transfers" as UC6
+  usecase "AcceptTransfer\nPOST /transfers/{t}/accept" as UC7
+  usecase "CancelTransfer\nPOST /transfers/{t}/cancel" as UC8
+  usecase "ReadAudit\nGET /audit" as UC9
+  usecase "IngestTelemetry\nPOST /v1/ingest :8443" as UC10
+  usecase "AuthorizationDecision\npdp.decide() — every route" as UC0
+}
+
+' ---- normal participation
+Owner --> UC1
+Owner --> UC2
+Owner --> UC3
+Owner --> UC4
+Owner --> UC6
+Owner --> UC8
+Owner --> UC9
+Service --> UC1
+Service --> UC2
+Manu --> UC1
+Dealer --> UC1
+Buyer --> UC7
+Admin --> UC5
+GW --> UC10
+
+' every use case goes through the single decision point
+UC1 ..> UC0 : <<include>>
+UC2 ..> UC0 : <<include>>
+UC3 ..> UC0 : <<include>>
+UC4 ..> UC0 : <<include>>
+UC5 ..> UC0 : <<include>>
+UC6 ..> UC0 : <<include>>
+UC7 ..> UC0 : <<include>>
+UC8 ..> UC0 : <<include>>
+UC9 ..> UC0 : <<include>>
+UC10 ..> UC0 : <<include>>
+
+' ---- attacker use cases (must all fail)
+rectangle "Attacker use cases (all denied)" #FFFFFF {
+  usecase "DealerTakeover\n(Kia: no self-registration,\nno owner-only rights)" as A1
+  usecase "InjectFromKnownMitmSa\n(SA 0x27 dropped, counted;\nspoofed legit SAs not detected)" as A2
+  usecase "ReplayIngest\n(seq -> 409)" as A3
+  usecase "CrossAssetRead\n(403 wrong_asset /\nno_grant)" as A4
+  usecase "DowngradeTls\n(TLS 1.2 / plaintext\nrefused)" as A5
+}
+Atk --> A1
+Atk --> A2
+Atk --> A3
+Atk --> A4
+Atk --> A5
+A1 ..> UC0 : <<include>>
+A3 ..> UC0 : <<include>>
+A4 ..> UC0 : <<include>>
+
+note bottom of UC0
+  Authentication is a precondition, never a grant:
+  decide() checks subject kind x asset x epoch
+  x grant x signal x mode x time, and fails closed.
+end note
+@enduml

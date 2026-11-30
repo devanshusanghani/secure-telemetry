@@ -1,0 +1,93 @@
+# Shell helpers for docs/demo-runbook.md. Source it (do not run it):
+#
+#   source tools/demo_env.sh           # daily-server: you type passwords, TOTP codes, the enrollment code
+#   source tools/demo_env.sh --local   # laptop (Option A): read from ~/st-local/credentials,
+#                                      # made by "bash tools/local_stack.sh setup --auto"
+#
+# Passwords, codes and tokens live only in shell variables and reach curl on
+# stdin (-K -), never on a command line another user could see with ps.
+# Functions: login USER, call TOKEN METHOD PATH [JSON], enrollment_code,
+# offer TOKEN BUYER (prints the transfer id), reauth TOKEN USER, gateway_health.
+
+_demo_repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+DEMO_LOCAL=0
+CA=/etc/secure-telemetry/ca.pem
+if [ "${1:-}" = "--local" ]; then
+  DEMO_LOCAL=1
+  ST_LOCAL="${ST_LOCAL:-$HOME/st-local}"
+  CA="$ST_LOCAL/ca/ca.pem"
+  _demo_py="${PYTHON:-python3}"
+  [ -x "$_demo_repo/.venv-wsl/bin/python" ] && _demo_py="$_demo_repo/.venv-wsl/bin/python"
+  if [ ! -f "$ST_LOCAL/credentials/credentials.json" ]; then
+    echo "demo_env: no $ST_LOCAL/credentials/credentials.json; you will be asked for passwords and codes" >&2
+    echo "          (or run: bash tools/local_stack.sh setup --auto)" >&2
+    DEMO_LOCAL=2
+  fi
+fi
+API=https://127.0.0.1:9443/v1
+SIG='signal=engine_speed&signal=coolant_temp&signal=oil_pressure&signal=vehicle_speed&signal=fuel_level'
+NA=$(python3 -c 'import time; print(int(time.time()) + 3600)')  # grants valid for one hour
+
+_acct() {  # _acct password|code USER | enrollment-code  (local mode only)
+  "$_demo_py" "$_demo_repo/tools/local_accounts.py" --db "$ST_LOCAL/telemetry.db" \
+    --db-key "$ST_LOCAL/server/k_db.bin" --out "$ST_LOCAL/credentials" "$@"
+}
+q() {  # escape for a curl config string: backslash, quote, and line breaks (curl turns \n back)
+  local v=${1//\\/\\\\}
+  v=${v//\"/\\\"}; v=${v//$'\n'/\\n}; v=${v//$'\r'/\\r}; v=${v//$'\t'/\\t}
+  printf '%s' "$v"
+}
+js() {  # js VALUE: VALUE as a JSON string; read on stdin, so a secret never reaches argv
+  printf '%s' "$1" | python3 -c 'import json,sys; sys.stdout.write(json.dumps(sys.stdin.read()))'
+}
+j() {  # j KEY: print one field of the JSON on stdin, or fail quietly
+  python3 -c 'import json,sys
+try:
+    print(json.load(sys.stdin)[sys.argv[1]])
+except Exception:
+    sys.exit(1)' "$1"
+}
+post_json() {  # post_json <path> <json>   (body via stdin, never argv)
+  printf 'url = "%s"\nheader = "content-type: application/json"\ndata = "%s"\n' \
+    "$API$1" "$(q "$2")" | curl -s --cacert "$CA" -K -
+}
+_secret() {  # _secret KIND USER: a password or a TOTP code, typed or (local) looked up
+  if [ "$DEMO_LOCAL" = 1 ]; then _acct "$1" "$2"; return; fi
+  local v; read -rsp "$1 for $2: " v; echo >&2; printf '%s' "$v"
+}
+login() {  # login USER -> prints a session token; on failure prints the server's answer and fails
+  local u=$1 r mt code
+  r=$(post_json /auth/login "{\"username\":$(js "$u"),\"password\":$(js "$(_secret password "$u")")}")
+  mt=$(printf '%s' "$r" | j mfa_token) || { echo "login $u refused: $r" >&2; return 1; }
+  r=$(post_json /auth/mfa "{\"mfa_token\":$(js "$mt"),\"code\":$(js "$(_secret code "$u")")}")
+  printf '%s' "$r" | j session || { echo "login $u: code refused: $r" >&2; return 1; }
+}
+call() {  # call TOKEN METHOD PATH [JSON] -> prints the body and the status
+  case "${1:-}" in  # an empty, unquoted token shifts METHOD into its place
+    ""|GET|POST|PUT|PATCH|DELETE) echo "call: no session token (did the login fail?)" >&2; return 1 ;;
+  esac
+  local t=$1 m=$2 p=$3 d=${4:-}
+  { printf 'url = "%s"\nrequest = "%s"\nheader = "authorization: Bearer %s"\n' "$API$p" "$m" "$(q "$t")"
+    if [ -n "$d" ]; then printf 'header = "content-type: application/json"\ndata = "%s"\n' "$(q "$d")"; fi
+  } | curl -s --cacert "$CA" -K - -w '  [HTTP %{http_code}]\n'
+}
+enrollment_code() {  # the A-S01 enrollment code printed by register-asset
+  if [ "$DEMO_LOCAL" = 1 ]; then _acct enrollment-code; return; fi
+  local v; read -rsp "A-S01 enrollment code: " v; echo >&2; printf '%s' "$v"
+}
+offer() {  # offer TOKEN BUYER: offer A-S01 to BUYER; shows the reply, prints the transfer id
+  local r; r=$(call "$1" POST /assets/A-S01/transfers "{\"buyer\":$(js "$2")}")
+  echo "$r" >&2
+  printf '%s' "${r%%  \[HTTP*}" | j transfer_id
+}
+reauth() {  # reauth TOKEN USER: refresh MFA (needed for offer/accept/grant after 5 minutes)
+  call "$1" POST /auth/reauth "{\"code\":$(js "$(_secret code "$2")")}"
+}
+gateway_health() {  # the A-S01 gateway's last health line (mitm_dropped, samples, ...)
+  if [ "$DEMO_LOCAL" != 0 ]; then
+    grep 'health=' "$ST_LOCAL/logs/gateway-A-S01.log" | tail -n 1
+  else
+    journalctl -u st-gateway@A-S01 -o cat --since -2min | grep -m1 'pipeline='
+  fi
+}
+[ -r "$CA" ] || echo "demo_env: CA not readable: $CA" >&2

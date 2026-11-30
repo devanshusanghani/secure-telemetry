@@ -1,0 +1,92 @@
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ ownerAt = {}
+/\ readLog = {}
+/\ epoch = (a1 :> 0 @@ a2 :> 0)
+/\ owner = (a1 :> "noOwner" @@ a2 :> "noOwner")
+/\ offer = ( a1 :> [status |-> "noOffer", to |-> "noOwner", epoch |-> 0] @@
+  a2 :> [status |-> "noOffer", to |-> "noOwner", epoch |-> 0] )
+/\ fresh = {}
+/\ grants = {}
+
+State 2: <Refresh(alice) line 132, col 5 to line 133, col 66 of module TelemetryPolicy>
+/\ ownerAt = {}
+/\ readLog = {}
+/\ epoch = (a1 :> 0 @@ a2 :> 0)
+/\ owner = (a1 :> "noOwner" @@ a2 :> "noOwner")
+/\ offer = ( a1 :> [status |-> "noOffer", to |-> "noOwner", epoch |-> 0] @@
+  a2 :> [status |-> "noOffer", to |-> "noOwner", epoch |-> 0] )
+/\ fresh = {alice}
+/\ grants = {}
+
+State 3: <Enroll(alice,a2) line 60, col 5 to line 66, col 43 of module TelemetryPolicy>
+/\ ownerAt = {<<a2, 1, alice>>}
+/\ readLog = {}
+/\ epoch = (a1 :> 0 @@ a2 :> 1)
+/\ owner = (a1 :> "noOwner" @@ a2 :> alice)
+/\ offer = ( a1 :> [status |-> "noOffer", to |-> "noOwner", epoch |-> 0] @@
+  a2 :> [status |-> "noOffer", to |-> "noOwner", epoch |-> 0] )
+/\ fresh = {}
+/\ grants = {}
+
+State 4: <Refresh(alice) line 132, col 5 to line 133, col 66 of module TelemetryPolicy>
+/\ ownerAt = {<<a2, 1, alice>>}
+/\ readLog = {}
+/\ epoch = (a1 :> 0 @@ a2 :> 1)
+/\ owner = (a1 :> "noOwner" @@ a2 :> alice)
+/\ offer = ( a1 :> [status |-> "noOffer", to |-> "noOwner", epoch |-> 0] @@
+  a2 :> [status |-> "noOffer", to |-> "noOwner", epoch |-> 0] )
+/\ fresh = {alice}
+/\ grants = {}
+
+State 5: <Grant(alice,buyer,a2,s1) line 69, col 5 to line 75, col 58 of module TelemetryPolicy>
+/\ ownerAt = {<<a2, 1, alice>>}
+/\ readLog = {}
+/\ epoch = (a1 :> 0 @@ a2 :> 1)
+/\ owner = (a1 :> "noOwner" @@ a2 :> alice)
+/\ offer = ( a1 :> [status |-> "noOffer", to |-> "noOwner", epoch |-> 0] @@
+  a2 :> [status |-> "noOffer", to |-> "noOwner", epoch |-> 0] )
+/\ fresh = {}
+/\ grants = {[epoch |-> 1, asset |-> a2, grantee |-> buyer, signal |-> s1]}
+
+State 6: <Refresh(alice) line 132, col 5 to line 133, col 66 of module TelemetryPolicy>
+/\ ownerAt = {<<a2, 1, alice>>}
+/\ readLog = {}
+/\ epoch = (a1 :> 0 @@ a2 :> 1)
+/\ owner = (a1 :> "noOwner" @@ a2 :> alice)
+/\ offer = ( a1 :> [status |-> "noOffer", to |-> "noOwner", epoch |-> 0] @@
+  a2 :> [status |-> "noOffer", to |-> "noOwner", epoch |-> 0] )
+/\ fresh = {alice}
+/\ grants = {[epoch |-> 1, asset |-> a2, grantee |-> buyer, signal |-> s1]}
+
+State 7: <Offer(alice,buyer,a2) line 85, col 5 to line 91, col 59 of module TelemetryPolicy>
+/\ ownerAt = {<<a2, 1, alice>>}
+/\ readLog = {}
+/\ epoch = (a1 :> 0 @@ a2 :> 1)
+/\ owner = (a1 :> "noOwner" @@ a2 :> alice)
+/\ offer = ( a1 :> [status |-> "noOffer", to |-> "noOwner", epoch |-> 0] @@
+  a2 :> [status |-> "pending", to |-> buyer, epoch |-> 1] )
+/\ fresh = {}
+/\ grants = {[epoch |-> 1, asset |-> a2, grantee |-> buyer, signal |-> s1]}
+
+State 8: <Refresh(buyer) line 132, col 5 to line 133, col 66 of module TelemetryPolicy>
+/\ ownerAt = {<<a2, 1, alice>>}
+/\ readLog = {}
+/\ epoch = (a1 :> 0 @@ a2 :> 1)
+/\ owner = (a1 :> "noOwner" @@ a2 :> alice)
+/\ offer = ( a1 :> [status |-> "noOffer", to |-> "noOwner", epoch |-> 0] @@
+  a2 :> [status |-> "pending", to |-> buyer, epoch |-> 1] )
+/\ fresh = {buyer}
+/\ grants = {[epoch |-> 1, asset |-> a2, grantee |-> buyer, signal |-> s1]}
+
+State 9: <Accept(buyer,a2) line 105, col 5 to line 117, col 24 of module TelemetryPolicy>
+/\ ownerAt = {<<a2, 1, alice>>, <<a2, 2, buyer>>}
+/\ readLog = {}
+/\ epoch = (a1 :> 0 @@ a2 :> 2)
+/\ owner = (a1 :> "noOwner" @@ a2 :> buyer)
+/\ offer = ( a1 :> [status |-> "noOffer", to |-> "noOwner", epoch |-> 0] @@
+  a2 :> [status |-> "noOffer", to |-> "noOwner", epoch |-> 0] )
+/\ fresh = {}
+/\ grants = {[epoch |-> 1, asset |-> a2, grantee |-> buyer, signal |-> s1]}
+
+10894 states generated, 1693 distinct states found, 928 states left on queue.

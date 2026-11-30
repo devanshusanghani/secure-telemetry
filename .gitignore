@@ -153,6 +153,7 @@ activemq-data/
 .env
 .envrc
 .venv
+.venv-wsl
 env/
 venv/
 ENV/
@@ -225,3 +226,52 @@ models/*_trace_*.tlc
 models/*.class
 models/*.out
 models/*.dump
+
+
+#ssh-server-scripts
+ssh-server-scripts/
+AI Documents/
+# executor workspace (ledger, briefs)
+.superpowers/
+
+# Secrets and local data
+*.pem
+*.key
+*.crt
+*.p12
+*.bin
+*.sqlite3
+*.db
+*.db-wal
+*.db-shm
+*.pcap
+*.pcapng
+keylog*.txt
+*.keylog
+st-secrets/
+evidence/raw/
+CAN_Data/
+Documents/
+.st_session
+
+# --- Review batch 1 (item 27): more key/DB material, keep approved fixtures ---
+*.sqlite3-wal
+*.sqlite3-shm
+*.der
+*.srl
+id_rsa*
+id_ed25519*
+id_ecdsa*
+deploy/keys/
+# Trimmed, approved CAN fixtures must stay tracked despite *.log above.
+!tests/fixtures/
+!tests/fixtures/*.log
+!tests/fixtures/live/
+!tests/fixtures/live/*.log
+
+# TLC scratch output
+states/
+models/states/
+*.tlc
+models/*_TTrace_*.tla
+models/*_TTrace_*.bin

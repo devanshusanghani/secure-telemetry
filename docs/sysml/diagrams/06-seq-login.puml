@@ -1,0 +1,53 @@
+@startuml 06-seq-login
+' Sequence: login + TOTP (docs/sysml/06-sequences.sysml LoginTotp)
+skinparam monochrome true
+skinparam shadowing false
+skinparam sequence {
+  ActorBackgroundColor White
+  ActorBorderColor Black
+  LifeLineBorderColor Black
+  ParticipantBackgroundColor White
+  ParticipantBorderColor Black
+  ArrowColor Black
+}
+
+title Human login — password + TOTP -> opaque session (secure_telemetry/auth.py)\nclient (TB2) -> ReaderApi :9443 TLS 1.3
+
+actor "Client\n(Owner CLI / curl)" as C
+participant "ReaderApi\n:9443 TLS 1.3 (api.py)" as API
+participant "AuthService\n(auth.py)" as AUTH
+database "EncryptedStore\nsessions table\n(token stored hashed)" as DB
+
+C -> API : POST /v1/auth/login {username, password}
+API -> AUTH : begin_login()
+note over AUTH : unknown user and wrong password give the\nSAME 401 {"error":"unauthenticated"}\n(dummy Argon2 verify to keep timing);\n5 failed password or TOTP attempts -> 900 s lockout\n(429 rate_limited; wrong passwords never end sessions)
+AUTH --> C : 200 {mfa_token}\nsingle-use, 120 s, process-local only
+
+C -> API : POST /v1/auth/mfa {mfa_token, code}
+API -> AUTH : complete_mfa()
+note over AUTH : TOTP verify valid_window=1;\na replayed step is rejected because\ntotp_last_step must advance (rowcount=1)
+alt wrong / expired / reused mfa_token, or replayed TOTP
+  AUTH --> C : 401 {"error":"unauthenticated"}
+else valid
+  AUTH -> DB : INSERT sessions(token_hash=sha256(token),\nuser_id, created, last_seen, mfa_at=now)
+  AUTH --> C : 200 {session}\n256-bit opaque token
+end
+
+== later: an authorized read ==
+C -> API : GET /v1/assets/A-ENG-45/telemetry?signal=engine_speed\nAuthorization: Bearer <session>
+API -> AUTH : resolve_session(token, now)
+note over AUTH : idle > 900 s or age > 28800 s ->\nrow deleted, 401; otherwise last_seen := now
+AUTH --> API : Subject(kind, user_id, mfa_at)
+note over API : the subject is authentication ONLY;\nauthorization is pdp.decide() per request (see 06-seq-read)
+
+== optional: refresh MFA for a sensitive action ==
+C -> API : POST /v1/auth/reauth {code}  (204)
+API -> AUTH : reauth(): fresh non-replayed TOTP\n-> sessions.mfa_at := now
+
+note over C,DB
+  tests/unit/test_auth.py::test_login_happy_path,
+  test_unknown_user_and_wrong_password_same_error,
+  test_mfa_token_single_use, test_totp_replay_same_step_rejected,
+  test_session_idle_expiry_15min, test_reauth_sets_mfa_at
+end note
+@enduml

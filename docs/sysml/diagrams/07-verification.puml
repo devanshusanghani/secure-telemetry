@@ -1,0 +1,35 @@
+@startuml 07-verification
+' Verification view: requirement groups <- verify - real pytest node ids
+' (docs/sysml/07-verification.sysml; docs/vv/rtm.md has the full table)
+skinparam monochrome true
+skinparam shadowing false
+left to right direction
+title Verification: requirements verified by named tests and TLC
+
+rectangle "<<requirement>>\nTLS 1.3 only, mTLS ingest\nbound to one asset" as R1
+rectangle "<<requirement>>\nAuthentication never implies\nauthorization (deny by default)" as R2
+rectangle "<<requirement>>\nFresh MFA for sensitive actions;\ncompleted MFA for any access" as R3
+rectangle "<<requirement>>\nAtomic transfer; old grants and\nold owner cut off (epochs)" as R4
+rectangle "<<requirement>>\nEncrypted at rest\n(SQLCipher + AAD)" as R5
+rectangle "<<requirement>>\nPassive CAN; MITM SA 0x27 dropped;\nJ1939 validity rule" as R6
+rectangle "<<requirement>>\nReplay / time window /\nsize / rate limits" as R7
+rectangle "<<requirement>>\nNo secrets in the repository" as R8
+
+card "test_tls_config.py::test_contexts_pin_tls13_and_verify\ntest_ingest.py::test_tls12_client_refused\ntest_reg_d2_cert_scope.py::*\ntest_attacks.py::test_spoofed_gateway_cannot_inject_for_another_vehicle" as T1
+card "test_pdp_table.py::test_decision_table (68 rows)\ntest_pdp_properties.py::test_random_histories_hold_invariants\ntest_attacks.py::test_kia_dealer_takeover_chain_fails\ntest_stakeholder_scenarios.py::test_acc_dealer_cannot_take_over" as T2
+card "test_pdp_table.py rows *_stale_mfa_*, mfa_nan_denied\ntest_auth.py::test_totp_replay_same_step_rejected\ntest_attacks.py::test_password_alone_never_reads\ntest_acc_stale_mfa_blocks_transfer_until_reauth" as T3
+card "test_ownership.py::test_accept_atomic\ntest_transfer_race.py::test_two_threads_accept_one_wins\ntest_reg_tlc_stale_grant.py\nTLC: TelemetryPolicy.cfg no error;\n_bug.cfg violates NoStaleAuthority" as T4
+card "test_db.py::test_db_file_is_ciphertext\ntest_db.py::test_wal_file_is_ciphertext_while_open\ntest_reg_d3_row_binding.py::*" as T5
+card "test_gateway_pipeline.py::test_mitm_sa_0x27_dropped_and_counted\ntest_j1939.py::test_validity_rule_no_sample_for_0xff\ntest_gateway_sources.py::test_ssh_command_is_read_only" as T6
+card "test_ingest.py::test_seq_replay_409\ntest_ingest.py::test_ts_301s_old_400\ntest_ingest.py::test_body_too_large_413\ntest_ingest.py::test_rate_limit_429\ntest_reg_d1_idle_socket.py::*" as T7
+card "test_reg_d4_gitignore.py::*\ntools/check.sh secret scan\n(.secrets.baseline, audited)" as T8
+
+T1 --> R1 : <<verify>>
+T2 --> R2 : <<verify>>
+T3 --> R3 : <<verify>>
+T4 --> R4 : <<verify>>
+T5 --> R5 : <<verify>>
+T6 --> R6 : <<verify>>
+T7 --> R7 : <<verify>>
+T8 --> R8 : <<verify>>
+@enduml
