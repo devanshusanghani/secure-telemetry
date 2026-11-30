@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="console-token" content="__CONSOLE_TOKEN__">
+  <title>Secure Telemetry: demo console</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <script src="/static/app.js" defer></script>
+</head>
+<body>
+  <header>
+    <h1>Secure Telemetry: demo console</h1>
+    <p class="sub">local only · every request is a fresh TLS 1.3 connection to the real API · secrets are never shown</p>
+    <noscript><p class="handoff">JavaScript is off: the console logic is this repo's own app.js (no external CDN).</p></noscript>
+  </header>
+
+  <datalist id="users">
+    <option value="owner"></option>
+    <option value="buyer"></option>
+    <option value="buyer1"></option>
+    <option value="buyer2"></option>
+    <option value="service"></option>
+    <option value="maker"></option>
+    <option value="dealer"></option>
+  </datalist>
+
+  <main class="panels">
+    <section class="person" data-panel="A" aria-label="Person A">
+      <h2>Person A</h2>
+      <div class="login-row">
+        <input id="user-a" name="user" list="users" placeholder="username" aria-label="username"
+               autocomplete="off" spellcheck="false">
+        <input name="password" type="password" placeholder="password (daily-server)"
+               aria-label="password" autocomplete="off">
+        <input name="otp" inputmode="numeric" placeholder="6-digit code" aria-label="TOTP code"
+               autocomplete="one-time-code" maxlength="8">
+        <button class="login" type="button" data-action="login">Log in</button>
+      </div>
+      <p class="status">not logged in</p>
+      <div class="fields">
+        <label>asset
+          <input class="asset" name="asset" value="A-S01" autocomplete="off" spellcheck="false">
+        </label>
+        <label>other user
+          <input class="other" name="other" placeholder="buyer1" autocomplete="off" spellcheck="false">
+        </label>
+        <label>code
+          <input class="code" name="code" autocomplete="off" spellcheck="false">
+        </label>
+        <label>transfer id
+          <input class="tid" name="tid" inputmode="numeric" autocomplete="off">
+        </label>
+      </div>
+      <div class="actions">
+        <button type="button" data-action="me">Who am I (roles)</button>
+        <button type="button" data-action="latest">Latest values</button>
+        <button type="button" data-action="telemetry">Last hour</button>
+        <button type="button" data-action="enroll">Enroll with code</button>
+        <button type="button" data-action="grant">Grant to other user</button>
+        <button type="button" data-action="offer">Offer to other user</button>
+        <button type="button" data-action="pending">Find my offer</button>
+        <button type="button" data-action="accept">Accept offer</button>
+        <button type="button" data-action="invite">Invite other user</button>
+        <button type="button" data-action="redeem">Redeem code as other user (local)</button>
+        <button type="button" data-action="access">Who has access</button>
+        <button type="button" data-action="audit">Audit log</button>
+      </div>
+      <ol class="timeline" aria-label="Person A timeline"></ol>
+    </section>
+
+    <section class="person" data-panel="B" aria-label="Person B">
+      <h2>Person B</h2>
+      <div class="login-row">
+        <input id="user-b" name="user" list="users" placeholder="username" aria-label="username"
+               autocomplete="off" spellcheck="false">
+        <input name="password" type="password" placeholder="password (daily-server)"
+               aria-label="password" autocomplete="off">
+        <input name="otp" inputmode="numeric" placeholder="6-digit code" aria-label="TOTP code"
+               autocomplete="one-time-code" maxlength="8">
+        <button class="login" type="button" data-action="login">Log in</button>
+      </div>
+      <p class="status">not logged in</p>
+      <div class="fields">
+        <label>asset
+          <input class="asset" name="asset" value="A-S01" autocomplete="off" spellcheck="false">
+        </label>
+        <label>other user
+          <input class="other" name="other" placeholder="owner" autocomplete="off" spellcheck="false">
+        </label>
+        <label>code
+          <input class="code" name="code" autocomplete="off" spellcheck="false">
+        </label>
+        <label>transfer id
+          <input class="tid" name="tid" inputmode="numeric" autocomplete="off">
+        </label>
+      </div>
+      <div class="actions">
+        <button type="button" data-action="me">Who am I (roles)</button>
+        <button type="button" data-action="latest">Latest values</button>
+        <button type="button" data-action="telemetry">Last hour</button>
+        <button type="button" data-action="enroll">Enroll with code</button>
+        <button type="button" data-action="grant">Grant to other user</button>
+        <button type="button" data-action="offer">Offer to other user</button>
+        <button type="button" data-action="pending">Find my offer</button>
+        <button type="button" data-action="accept">Accept offer</button>
+        <button type="button" data-action="invite">Invite other user</button>
+        <button type="button" data-action="redeem">Redeem code as other user (local)</button>
+        <button type="button" data-action="access">Who has access</button>
+        <button type="button" data-action="audit">Audit log</button>
+      </div>
+      <ol class="timeline" aria-label="Person B timeline"></ol>
+    </section>
+  </main>
+</body>
+</html>

@@ -1,0 +1,129 @@
+/* tools/demo_console/static/style.css - local demo console (no CDN, no framework).
+   DOM contract for app.js renderStep(), inside each li.step:
+   .step-h (method span.m, path span.p, span.pill.ok|.warn|.err),
+   .tls (h4 "TLS 1.3 handshake", .lanes "client"/"server", .rows with one
+   .ev.out|.in per handshake message - set --i on each .ev; children .arrow,
+   .msg, .meta), .cert box, .http (.req, .resp), a pre for the JSON body,
+   and a .handoff note for the invite code. Build DOM with textContent only. */
+
+:root {
+  --ink: #1f2937;
+  --muted: #5b6b7c;
+  --line: #d9e0e8;
+  --card: #ffffff;
+  --page: #f2f5f9;
+  --accent: #2f6fb5;
+  --mono: ui-monospace, "Cascadia Mono", "SF Mono", Consolas, Menlo, monospace;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0 auto;
+  max-width: 1180px;
+  padding: 22px 20px 48px;
+  font: 15px/1.5 system-ui, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  color: var(--ink);
+  background: var(--page);
+}
+
+header { margin-bottom: 18px; }
+header h1 { margin: 0; font-size: 1.2rem; }
+header .sub { margin: 4px 0 0; color: var(--muted); font-size: .85rem; }
+
+/* Two equal panels side by side; one column below 1000px. */
+.panels { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; align-items: start; }
+
+.person { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px 16px; }
+.person > h2 { margin: 0 0 10px; font-size: 1rem; }
+
+.login-row { display: flex; flex-wrap: wrap; gap: 8px; }
+.login-row input { flex: 1 1 120px; min-width: 0; }
+
+.status { margin: 8px 0 12px; font-size: .8rem; color: var(--muted); }
+.status.on { color: #0a6b2d; font-weight: 600; }
+
+.fields { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 10px; margin: 0 0 12px; }
+.fields label { display: grid; gap: 3px; font-size: .7rem; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
+
+input { font: inherit; color: inherit; background: #fff; border: 1px solid var(--line); border-radius: 7px; padding: 6px 9px; min-width: 0; }
+
+.actions { display: flex; flex-wrap: wrap; gap: 6px; }
+button {
+  font-family: inherit; font-size: .8rem; font-weight: 600;
+  color: var(--ink); background: #fff;
+  border: 1px solid var(--line); border-radius: 7px;
+  padding: 7px 10px; cursor: pointer;
+  transition: background-color .15s ease, border-color .15s ease;
+}
+button:hover { background: #eef3f8; border-color: #b9c5d1; }
+button.login { background: #1f4e79; border-color: #1f4e79; color: #fff; }
+button.login:hover { background: #2a5f93; }
+
+input:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+/* Timeline: newest step on top (app.js prepends li.step elements). */
+.timeline { list-style: none; margin: 14px 0 0; padding: 0; display: grid; gap: 10px; }
+
+.step { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px 12px; box-shadow: 0 1px 2px rgba(16,24,40,.05); }
+
+.step-h { display: flex; align-items: center; gap: 8px; font-family: var(--mono); font-size: .8rem; }
+.step-h .m { font-weight: 700; }
+.step-h .p { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.step-h .pill { margin-left: auto; flex: none; }
+
+.pill { font: 700 .7rem/1 var(--mono); padding: 4px 8px; border-radius: 999px; }
+.pill.ok { background: #dcf3e4; color: #0a6b2d; }   /* 2xx */
+.pill.warn { background: #fdeecd; color: #7c5200; } /* 4xx */
+.pill.err { background: #fbdcdc; color: #a01818; }  /* 5xx, also status 0 */
+
+/* TLS 1.3 handshake: two lanes, one sliding row per handshake message. */
+.tls { margin: 10px 0 0; border: 1px solid #dfe5ec; border-radius: 8px; background: #fafcfe; padding: 8px 10px; }
+.tls h4 { margin: 0 0 6px; font-size: .68rem; font-weight: 700; text-transform: uppercase; letter-spacing: .07em; color: var(--muted); }
+.lanes { display: flex; justify-content: space-between; padding-bottom: 4px; margin-bottom: 6px; border-bottom: 1px dashed #dfe5ec; font-size: .68rem; font-weight: 700; text-transform: uppercase; letter-spacing: .06em; color: #75879b; }
+.rows { position: relative; display: grid; gap: 2px; }
+.rows::before { content: ""; position: absolute; top: 0; bottom: 0; left: 50%; border-left: 1px dashed #e7ecf2; }
+
+.ev {
+  position: relative; display: flex; align-items: baseline; gap: 7px; padding: 1px 2px;
+  font-family: var(--mono); font-size: .74rem;
+  animation: slide-in .35s ease both;
+  animation-delay: calc(var(--i, 0) * 120ms);
+}
+.ev.out { justify-content: flex-start; --slide: -10px; } /* client -> server */
+.ev.in  { justify-content: flex-end;   --slide: 10px; }  /* server -> client */
+.ev .arrow { font-weight: 700; }
+.ev .msg { font-weight: 600; }
+.ev .meta { color: #7f8fa1; font-size: .68rem; white-space: nowrap; }
+
+@keyframes slide-in {
+  from { opacity: 0; transform: translateX(var(--slide, -10px)); }
+  to { opacity: 1; transform: none; }
+}
+
+/* Verified server certificate. */
+.cert { margin: 8px 0 0; padding: 6px 9px; background: #f6f9fc; border: 1px solid #dfe5ec; border-left: 3px solid #9db3c8; border-radius: 6px; font-family: var(--mono); font-size: .72rem; line-height: 1.6; color: #3a4a5a; overflow-wrap: anywhere; }
+.cert b { color: #62778e; font-weight: 600; }
+
+/* HTTP exchange, encrypted inside the TLS record layer. */
+.http { margin: 8px 0 0; display: grid; gap: 3px; font-family: var(--mono); font-size: .76rem; }
+.http .req { color: #1d3a5f; }
+.http .resp { color: var(--ink); }
+
+.step pre { margin: 8px 0 0; padding: 8px 10px; max-height: 260px; overflow: auto; background: #f4f7fa; border: 1px solid #e4e9ef; border-radius: 6px; font: .72rem/1.5 var(--mono); color: #2c3a49; }
+
+/* Invite handoff note ("hand this code to <other>"). */
+.handoff { margin: 10px 0 0; padding: 7px 10px; background: #fdf6e0; border: 1px solid #eedc9d; border-radius: 6px; color: #6b5310; font-size: .78rem; overflow-wrap: anywhere; }
+
+/* One column below 1000px; input pairs collapse on very narrow screens. */
+@media (max-width: 999px) {
+  .panels { grid-template-columns: 1fr; }
+}
+@media (max-width: 480px) {
+  .fields { grid-template-columns: 1fr; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ev { animation: none; }
+  button, input { transition: none; }
+}

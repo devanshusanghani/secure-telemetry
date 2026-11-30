@@ -1,0 +1,194 @@
+"use strict";
+
+const TOKEN = document.querySelector('meta[name="console-token"]').content;
+
+function post(path, body) {
+  return fetch(path, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "x-console-token": TOKEN,
+    },
+    body: JSON.stringify(body),
+  }).then((response) => response.json());
+}
+
+function addText(parent, className, text) {
+  const element = document.createElement("div");
+  element.className = className;
+  element.textContent = text;
+  parent.append(element);
+  return element;
+}
+
+function certName(cert) {
+  if (Array.isArray(cert.san) && cert.san.length) return cert.san[0];
+  for (const group of cert.subject || []) {
+    for (const item of group || []) {
+      if (item[0] === "commonName") return item[1];
+    }
+  }
+  return "unknown";
+}
+
+function renderStep(panel, step, title) {
+  const timeline = panel.querySelector("ol.timeline");
+  if (!timeline) return;
+
+  const item = document.createElement("li");
+  item.className = "step";
+
+  const header = document.createElement("header");
+  const request = step.request || {};
+  const heading = document.createElement("strong");
+  heading.textContent = `${title}: ${request.method || "?"} ${request.path || "?"}`;
+  const pill = document.createElement("span");
+  pill.className = "status-pill";
+  pill.textContent = String(step.status ?? 0);
+  header.append(heading, pill);
+  item.append(header);
+
+  const tls = document.createElement("section");
+  tls.className = "tls-block";
+  (step.events || []).forEach((event, index) => {
+    const row = document.createElement("div");
+    row.className = "tls-event";
+    row.style.setProperty("--i", String(index));
+    const arrow = event.direction === "client->server" ? "→" : "←";
+    row.textContent = `${arrow} ${event.message} · ${event.bytes} bytes · ${event.t_ms} ms`;
+    tls.append(row);
+  });
+
+  const tlsInfo = step.tls || {};
+  const cert = tlsInfo.server_cert || {};
+  const certBox = document.createElement("div");
+  certBox.className = "cert-box";
+  if (tlsInfo.trace === "unavailable") {
+    certBox.textContent = "TLS trace unavailable";
+  } else {
+    const fingerprint = typeof cert.sha256 === "string" ? cert.sha256.slice(0, 16) : "unknown";
+    certBox.textContent = `Certificate: ${certName(cert)} · SHA-256 ${fingerprint} · ${tlsInfo.version || "unknown"} · ${tlsInfo.cipher || "unknown"}`;
+  }
+  tls.append(certBox);
+  item.append(tls);
+
+  const http = document.createElement("section");
+  http.className = "http-block";
+  addText(http, "http-row request", `→ ${request.method || "?"} ${request.path || "?"} (encrypted)`);
+  addText(http, "http-row response", `← ${step.status ?? 0} ${statusReason(step.status)}`);
+  item.append(http);
+
+  const body = document.createElement("pre");
+  body.textContent = JSON.stringify(step.body, null, 2);
+  item.append(body);
+  timeline.prepend(item);
+}
+
+function detailText(detail) {
+  return typeof detail === "string" ? detail : JSON.stringify(detail);
+}
+
+function statusReason(status) {
+  const reasons = {
+    0: "connection failed", 200: "OK", 201: "Created", 202: "Accepted",
+    204: "No Content", 400: "Bad Request", 401: "Unauthorized",
+    403: "Forbidden", 404: "Not Found", 409: "Conflict",
+    422: "Unprocessable Content", 429: "Too Many Requests",
+    500: "Internal Server Error", 503: "Service Unavailable",
+  };
+  return reasons[status] || "";
+}
+
+function inputValue(panel, name) {
+  const input = panel.querySelector(`[name="${name}"]`);
+  return input ? input.value.trim() : "";
+}
+
+function setStatus(panel, text) {
+  const line = panel.querySelector(".status, [data-status]");
+  if (line) line.textContent = text;
+}
+
+function actionArgs(panel, action) {
+  const other = inputValue(panel, "other");
+  const tidText = inputValue(panel, "tid");
+  const args = {
+    asset: inputValue(panel, "asset"),
+    other,
+    code: inputValue(panel, "code"),
+    tid: /^\d+$/.test(tidText) ? Number(tidText) : tidText,
+  };
+  if (action === "grant") args.grantee = other;
+  if (action === "offer") args.buyer = other;
+  if (action === "invite" || action === "redeem") args.username = other;
+  if (action === "invite") args.show = true;
+  return args;
+}
+
+function showInviteHandoff(panel, other, secret) {
+  let note = panel.querySelector(".handoff-note");
+  if (!note) {
+    note = document.createElement("small");
+    note.className = "handoff-note";
+    panel.append(note);
+  }
+  note.textContent = `hand this code to ${other}: ${secret}`;
+
+  for (const candidate of document.querySelectorAll(".person[data-panel]")) {
+    if (candidate !== panel && inputValue(candidate, "user") === other) {
+      const code = candidate.querySelector('[name="code"]');
+      if (code) code.value = secret;
+      break;
+    }
+  }
+}
+
+document.addEventListener("click", async (event) => {
+  const button = event.target.closest("button[data-action], a[data-action]");
+  if (!button) return;
+  const panel = button.closest(".person[data-panel]");
+  if (!panel) return;
+  event.preventDefault();
+
+  const action = button.dataset.action;
+  const user = inputValue(panel, "user");
+  button.disabled = true;
+  setStatus(panel, "working…");
+
+  try {
+    if (action === "login") {
+      // typed only on daily-server (via the SSH tunnel); locally the console fills them in
+      const login = { user };
+      const password = inputValue(panel, "password");
+      const otp = inputValue(panel, "otp");
+      if (password) login.password = password;
+      if (otp) login.code = otp;
+      const result = await post("/c/login", login);
+      for (const name of ["password", "otp"]) {
+        const field = panel.querySelector(`[name="${name}"]`);
+        if (field) field.value = "";
+      }
+      if (result.detail) { setStatus(panel, `refused: ${detailText(result.detail)}`); return; }
+      (result.steps || []).forEach((step, index) => renderStep(panel, step, `login ${index + 1}`));
+      setStatus(panel, result.ok ? `logged in as ${user}` : "login failed");
+      return;
+    }
+
+    const args = actionArgs(panel, action);
+    const step = await post("/c/do", { user, action, args });
+    if (step.detail) { setStatus(panel, `refused: ${detailText(step.detail)}`); return; }
+    renderStep(panel, step, action);
+    if (action === "pending" && step.transfer_id != null) {
+      const tid = panel.querySelector('[name="tid"]');
+      if (tid) tid.value = String(step.transfer_id);
+    }
+    if (action === "invite" && step.secret_for_handoff) {
+      showInviteHandoff(panel, args.other, String(step.secret_for_handoff));
+    }
+    setStatus(panel, step.note || `${action} complete`);
+  } catch (error) {
+    setStatus(panel, `error: ${error.message}`);
+  } finally {
+    button.disabled = false;
+  }
+});
