@@ -9,6 +9,23 @@ Every scenario can be shown two ways against the same running system:
 Background and every command: [`user-guide.md`](user-guide.md). Short names: [`glossary.md`](glossary.md).
 The same story as a script for daily-server: [`demo-runbook.md`](demo-runbook.md).
 
+### Showing what happens behind each step
+
+- **Terminal, one step at a time:** `bash tools/demo_walkthrough.sh --trace` runs the whole
+  demo (scenarios 1–3, 4, 5, 6, 7 and 9 below, 46 steps) from one terminal. For each step it
+  prints what to say and the exact command (with `$OWNER`, never the token), waits for you
+  (`Enter` run, `s` skip, `a` run the rest, `q` quit), runs it, shows the reply and marks it
+  ✔ or ✘ against the expected HTTP status. `--trace` adds, under every request, what happened on
+  the wire: the TLS 1.3 handshake messages, the certificate check against our CA, the request
+  line (inside TLS) and the status. Headers are never shown (they carry the token).
+  Other options: `--list` (the steps), `--from N` (start later), `--auto` (no pauses),
+  `--server` (daily-server: you type passwords and codes). Like the rehearsal it uses the
+  one-time enrollment and sells the car, so run it on a fresh stack (§0) and set up again after.
+- **Browser, live diagram:** the console's **Live sequence diagram** (top of the page) draws
+  each button press as it happens: Browser → Console → API → PDP and encrypted database, with
+  the real handshake messages, the encrypted request, what the server checks, and the answer
+  (red when refused). Press **Log in** to show the two-step login (password, then TOTP).
+
 ---
 
 ## 0. Set up (once before each demo, about 3 minutes)

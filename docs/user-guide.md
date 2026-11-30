@@ -208,7 +208,9 @@ from now, for grant end times). Tokens live only in that shell; each terminal lo
 Each panel: user name (plus password and 6-digit code when there is no local credential store),
 **Log in**, then the buttons: Who am I (roles), Latest values, Last hour, Enroll with code,
 Grant to other user, Offer to other user, Find my offer, Accept offer, Invite other user,
-Redeem code as other user (local), Who has access, Audit log. Fields: asset, other user, code,
+Redeem code as other user (local), Who has access, Audit log. Above the panels, the **Live
+sequence diagram** draws each press as it happens (Browser → Console → API → PDP + DB, the
+handshake, the encrypted request, the server's check, the answer; refusals in red). Fields: asset, other user, code,
 transfer id. Each result shows the TLS handshake (ClientHello → … → Finished; no session tickets,
 because the server issues none, so every request does a full handshake),
 the server certificate and fingerprint, TLS version and cipher, and the HTTP status.
@@ -256,6 +258,7 @@ is [`interfaces/api-contract.md`](interfaces/api-contract.md).
 |---|---|
 | `bash tools/check.sh` | Lint (ruff), types (mypy), security lint (bandit), dependency audit, secret scan, tests |
 | `bash tools/demo_rehearsal.sh` | The runbook §1–§7 and §6b, checked against a fresh local stack |
+| `bash tools/demo_walkthrough.sh [--trace] [--list] [--from N] [--auto] [--server]` | The same demo one step at a time: shows each command and its reply, checks the status; `--trace` shows the TLS handshake and request line under each request |
 | `bash deploy/smoke.sh` | Nine no-credential checks of a running deployment |
 | `bash tools/build_archive.sh [REV] [OUT.zip]` | Submission zip; refuses if it finds keys, TOTP links, TLS key logs or unaudited secrets |
 | `bash tools/render_sysml.sh` | Render the PlantUML diagrams (`PLANTUML_JAR=/mnt/c/plantUML/plantuml.jar`) |
