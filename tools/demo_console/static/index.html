@@ -6,6 +6,7 @@
   <meta name="console-token" content="__CONSOLE_TOKEN__">
   <title>Secure Telemetry: demo console</title>
   <link rel="stylesheet" href="/static/style.css">
+  <script src="/static/sequence.js" defer></script>
   <script src="/static/app.js" defer></script>
 </head>
 <body>
@@ -14,6 +15,11 @@
     <p class="sub">local only · every request is a fresh TLS 1.3 connection to the real API · passwords, codes and session tokens are never shown (an invite code is, so you can hand it over)</p>
     <noscript><p class="handoff">JavaScript is off: the console logic is this repo's own app.js (no external CDN).</p></noscript>
   </header>
+
+  <section class="diagram" aria-label="Live sequence diagram">
+    <h2>Live sequence diagram</h2>
+    <div id="sequence"><p class="seq-title">Press a button in either panel to see the exchange.</p></div>
+  </section>
 
   <datalist id="users">
     <option value="owner"></option>

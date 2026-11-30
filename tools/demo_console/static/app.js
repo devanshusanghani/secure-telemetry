@@ -115,6 +115,43 @@ function setStatus(panel, text) {
   if (line) line.textContent = text;
 }
 
+// The live diagram is decoration: nothing it does may stop a panel from working.
+let diagramRequest = 0;  // the newest click wins; a late answer to an older click is not drawn
+
+function withDiagram(draw) {
+  const sequence = globalThis.ConsoleSequence;
+  const diagram = document.getElementById("sequence");
+  if (!sequence || !diagram) return;
+  try { draw(sequence, diagram); } catch (error) { console.warn("diagram:", error); }
+}
+
+function diagramStart(action, panelLabel, user, title) {
+  const id = ++diagramRequest;
+  withDiagram((S, el) => S.render(el, S.pendingSequence(action, panelLabel, user), title,
+    { animate: false }));
+  return id;
+}
+
+function diagramDeny(id, action, panelLabel, user, title, text) {
+  if (id !== diagramRequest) return;
+  withDiagram((S, el) => {
+    const rows = S.pendingSequence(action, panelLabel, user);
+    rows.push({ from: "console", to: "browser", kind: "deny", label: text });
+    S.render(el, rows, title, { animate: false });
+  });
+}
+
+function diagramDone(id, action, panelLabel, user, title, result) {
+  if (id !== diagramRequest) return;
+  if (result && result.detail) {
+    diagramDeny(id, action, panelLabel, user, title,
+      `refused by the console: ${detailText(result.detail)}`);
+    return;
+  }
+  withDiagram((S, el) => S.render(el, S.buildSequence(action, panelLabel, user, result), title,
+    { animate: true }));
+}
+
 function actionArgs(panel, action) {
   const other = inputValue(panel, "other");
   const tidText = inputValue(panel, "tid");
@@ -176,7 +213,15 @@ document.addEventListener("click", async (event) => {
         const field = panel.querySelector(`[name="${name}"]`);
         if (field) field.value = "";
       }
-      const result = await post("/c/login", login);
+      const panelLabel = `Person ${panel.dataset.panel}`;
+      const title = `${panelLabel} · ${user} · ${action}`;
+      const id = diagramStart(action, panelLabel, user, title);
+      let result;
+      try { result = await post("/c/login", login); } catch (error) {
+        diagramDeny(id, action, panelLabel, user, title, `no answer: ${error.message}`);
+        throw error;
+      }
+      diagramDone(id, action, panelLabel, user, title, result);
       if (result.detail) { setStatus(panel, `refused: ${detailText(result.detail)}`); return; }
       (result.steps || []).forEach((step, index) => renderStep(panel, step, `login ${index + 1}`));
       setStatus(panel, result.ok ? `logged in as ${user}` : "login failed");
@@ -192,7 +237,15 @@ document.addEventListener("click", async (event) => {
       invite: !args.other && "type the new person's user name in other user first",
     }[action];
     if (hint) { setStatus(panel, hint); return; }
-    const step = await post("/c/do", { user, action, args });
+    const panelLabel = `Person ${panel.dataset.panel}`;
+    const title = `${panelLabel} · ${user} · ${action}`;
+    const id = diagramStart(action, panelLabel, user, title);
+    let step;
+    try { step = await post("/c/do", { user, action, args }); } catch (error) {
+      diagramDeny(id, action, panelLabel, user, title, `no answer: ${error.message}`);
+      throw error;
+    }
+    diagramDone(id, action, panelLabel, user, title, step);
     if (step.detail) { setStatus(panel, `refused: ${detailText(step.detail)}`); return; }
     renderStep(panel, step, action);
     if (action === "pending") {

@@ -127,3 +127,29 @@ input:focus-visible, button:focus-visible { outline: 2px solid var(--accent); ou
   .ev { animation: none; }
   button, input { transition: none; }
 }
+
+/* Live sequence diagram (tools/demo_console/static/sequence.js builds the SVG). */
+.diagram { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 12px 16px 16px; margin-bottom: 16px; }
+.diagram h2 { margin: 0 0 10px; font-size: 1rem; }
+.seq-title { margin: 0 0 8px; color: var(--muted); font-size: .8rem; }
+svg.seq { width: 100%; height: auto; display: block; }
+.seq-life { stroke: #c3ccd6; stroke-dasharray: 4 4; }
+.seq-head rect { fill: #eef3f8; stroke: var(--line, #d5dde6); }
+.seq-head text { font-weight: 700; fill: var(--ink, #1d2733); }
+.seq-row line { stroke: var(--ink, #1d2733); stroke-width: 1.2; }
+.seq-tls line { stroke: #8b9aa8; stroke-width: 1; }
+.seq-tls text { fill: #6b7a88; }
+.seq-tls text { font-size: .7rem; }
+.seq-check line { stroke-dasharray: 4 3; }
+.seq-deny line { stroke: #a01818; }
+.seq-deny text { fill: #a01818; }
+.seq-note rect { fill: #fdf6e0; stroke: #eedc9d; }
+.seq-anim { opacity: 0; animation: seq-in .25s ease forwards; animation-delay: var(--d, 0ms); }
+
+@keyframes seq-in {
+  to { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .seq-anim { animation: none; opacity: 1; }
+}
