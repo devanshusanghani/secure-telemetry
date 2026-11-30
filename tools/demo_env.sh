@@ -60,7 +60,7 @@ except Exception:
 }
 post_json() {  # post_json <path> <json>   (body via stdin, never argv)
   printf 'url = "%s"\nheader = "content-type: application/json"\ndata = "%s"\n' \
-    "$API$1" "$(q "$2")" | curl -s --cacert "$CA" -K -
+    "$API$1" "$(q "$2")" | _curl --cacert "$CA" -K -
 }
 _secret() {  # _secret KIND USER: a password or a TOTP code, typed or (local) looked up
   if [ "$DEMO_LOCAL" = 1 ]; then _acct "$1" "$2"; return; fi
@@ -73,6 +73,53 @@ login() {  # login USER -> prints a session token; on failure prints the server'
   r=$(post_json /auth/mfa "{\"mfa_token\":$(js "$mt"),\"code\":$(js "$(_secret code "$u")")}")
   printf '%s' "$r" | j session || { echo "login $u: code refused: $r" >&2; return 1; }
 }
+_trace() {  # stdin: curl -v stderr; stdout: handshake, certificate check, request and status lines only
+  # Keeps, each prefixed with "   │ " (every other line is dropped, in particular every
+  # request/response header, because headers carry the bearer token):
+  #   "* TLSv1.3 (OUT), TLS handshake, <Name> (<n>):" -> "TLS 1.3 → <Name>"  (IN -> "TLS 1.3 ←")
+  #   "* SSL connection using <X>"                    -> "encrypted with <X>"
+  #   "*  subject: <X>" / "*  issuer: <X>"            -> "server certificate: <X>" / "signed by: <X>"
+  #   "*  SSL certificate verify ok."                 -> "certificate verified against our CA"
+  #   "> <METHOD> <path> HTTP/1.1"                    -> "→ <METHOD> <path> (inside TLS)"
+  #   "< HTTP/1.1 <code> <reason>"                    -> "← HTTP <code> <reason>"
+  local ln part
+  while IFS= read -r ln || [ -n "$ln" ]; do
+    ln=${ln%$'\r'}  # curl ends request and status lines with CR
+    case $ln in
+      '* TLSv1.3 (OUT), TLS handshake, '*)
+        part=${ln#"* TLSv1.3 (OUT), TLS handshake, "}; part=${part% \(*):}
+        printf '   │ TLS 1.3 → %s\n' "$part" ;;
+      '* TLSv1.3 (IN), TLS handshake, '*)
+        part=${ln#"* TLSv1.3 (IN), TLS handshake, "}; part=${part% \(*):}
+        printf '   │ TLS 1.3 ← %s\n' "$part" ;;
+      '* SSL connection using '*)
+        part=${ln#"* SSL connection using "}
+        printf '   │ encrypted with %s\n' "$part" ;;
+      '*  subject: '*)
+        part=${ln#"*  subject: "}
+        printf '   │ server certificate: %s\n' "$part" ;;
+      '*  issuer: '*)
+        part=${ln#"*  issuer: "}
+        printf '   │ signed by: %s\n' "$part" ;;
+      '*  SSL certificate verify ok.')
+        printf '   │ certificate verified against our CA\n' ;;
+      '> GET '*HTTP/1.1|'> POST '*HTTP/1.1|'> PUT '*HTTP/1.1|'> PATCH '*HTTP/1.1|'> DELETE '*HTTP/1.1)
+        part=${ln#"> "}; part=${part% HTTP/1.1}
+        printf '   │ → %s (inside TLS)\n' "$part" ;;
+      '< HTTP/1.1 '*)
+        part=${ln#"< HTTP/1.1 "}
+        printf '   │ ← HTTP %s\n' "$part" ;;
+    esac
+  done
+}
+_curl() {  # curl -s ARGS..., plus a filtered -v trace on stderr when DEMO_TRACE=1
+  if [ "${DEMO_TRACE:-0}" = 1 ]; then
+    # stderr goes straight through the filter (no temp file holding the bearer header);
+    # stdout keeps its place via fd 3; the status is curl's
+    { curl -s -v --http1.1 "$@" 2>&1 1>&3 3>&- | _trace >&2; return "${PIPESTATUS[0]}"; } 3>&1
+  fi
+  curl -s "$@"
+}
 call() {  # call TOKEN METHOD PATH [JSON] -> prints the body and the status
   case "${1:-}" in  # an empty, unquoted token shifts METHOD into its place
     ""|GET|POST|PUT|PATCH|DELETE) echo "call: no session token (did the login fail?)" >&2; return 1 ;;
@@ -80,7 +127,7 @@ call() {  # call TOKEN METHOD PATH [JSON] -> prints the body and the status
   local t=$1 m=$2 p=$3 d=${4:-}
   { printf 'url = "%s"\nrequest = "%s"\nheader = "authorization: Bearer %s"\n' "$API$p" "$m" "$(q "$t")"
     if [ -n "$d" ]; then printf 'header = "content-type: application/json"\ndata = "%s"\n' "$(q "$d")"; fi
-  } | curl -s --cacert "$CA" -K - -w '  [HTTP %{http_code}]\n'
+  } | _curl --cacert "$CA" -K - -w '  [HTTP %{http_code}]\n'
 }
 enrollment_code() {  # the A-S01 enrollment code printed by register-asset
   if [ "$DEMO_LOCAL" = 1 ]; then _acct enrollment-code; return; fi
