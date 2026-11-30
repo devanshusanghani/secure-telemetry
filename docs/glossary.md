@@ -27,7 +27,7 @@ given. See also the [user guide](user-guide.md).
 | **MITM** | Man-in-the-Middle: an attacker placed between two parties who can read, change or inject traffic. In this project the label means the node on the CAN bus at source address 0x27 that injects spoofed frames; the gateway drops them |
 | **mTLS** | Mutual TLS: both sides present certificates. Gateways use it to reach ingest |
 | **nosniff** | `X-Content-Type-Options: nosniff`, stops the browser guessing file types |
-| **otpauth URI** | The `otpauth://totp/…` link (its `secret` parameter holds the TOTP key) (or its QR code) that loads a TOTP secret into an authenticator app. Shown once; never stored by the server in clear; the archive builder refuses files containing one |
+| **otpauth URI** | The `otpauth://totp/…` link (its `secret` parameter holds the TOTP key) (or its QR code) that loads a TOTP secret into an authenticator app. Shown once. The server keeps the secret (it needs it to check codes) only inside the SQLCipher-encrypted database; the archive builder refuses files containing such a link |
 | **PDP** | Policy Decision Point: the single deny-by-default `decide()` function every request goes through |
 | **PKI** | Public Key Infrastructure: the CA, certificates and keys (`deploy/pki/`) |
 | **QR code** | The picture form of an otpauth URI, scanned by an authenticator app (`qrencode` draws it in the terminal) |
