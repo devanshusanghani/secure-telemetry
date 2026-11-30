@@ -1,7 +1,9 @@
 # How-to guide: run, check, deploy, demo and submit Secure Telemetry
 
 Step-by-step, in the order you do them. Each part says how long it takes and
-what you should see when it worked.
+what you should see when it worked. For features, who can do what, every command and
+questions and answers see [`user-guide.md`](user-guide.md); every abbreviation is in
+[`glossary.md`](glossary.md).
 
 **On Windows, everything runs in WSL (Ubuntu).** Native Windows does not work:
 `pip` finds no `sqlcipher3-binary` wheel for Windows, and PowerShell cannot

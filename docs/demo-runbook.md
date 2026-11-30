@@ -127,7 +127,8 @@ Labels describe; only ownership and grants decide (§2).
 
 **Terminal 1** is the shell that ran §1–§6 (it holds `$BUYER`, `$MAKER`). After §6 the seller is
 `buyer`, who now owns A-S01. Inviting, offering and accepting all need MFA from the last 5 minutes,
-so each block starts with `reauth`.
+so each block starts with `reauth`. A code works once per 30 s: on daily-server, if `reauth`
+right after a login is refused, wait for the next code and repeat it (`--local` waits by itself).
 
 **Terminal 1, the seller:**
 ```bash
